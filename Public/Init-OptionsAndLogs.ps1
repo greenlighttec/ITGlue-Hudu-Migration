@@ -202,7 +202,13 @@ function Set-HuduInstance {
 function Set-ExternalModulesInitialized {
     param (
             [string]$HAPImodulePath = "C:\Users\$env:USERNAME\Documents\GitHub\HuduAPI\HuduAPI\HuduAPI.psm1",
-            [bool]$use_hudu_fork = $true,
+            # Where HuduAPI comes from. Gallery (default): latest stable from PSGallery, installed/updated for CurrentUser.
+            # Fork: Hudu-Technologies-Inc GitHub fork (git/zip), bundled HAPI.zip as fallback.
+            [ValidateSet('Gallery', 'Fork')]
+            [string]$HuduApiSource = $($env:HUDUAPI_SOURCE ?? 'Gallery'),
+            # Lowest Gallery version this script is verified against (all HuduAPI functions the repo calls exist in it).
+            [version]$MinimumGalleryHuduApiVersion = [version]'4.1.2',
+            [bool]$use_hudu_fork = $($HuduApiSource -eq 'Fork'),
             [bool]$RefreshHuduApiForkEachRun = $true,
             [version]$RequiredHuduVersion = [version]"2.39.6",
             $DisallowedVersions = @([version]"2.37.0"),
@@ -486,12 +492,34 @@ function Set-ExternalModulesInitialized {
         } else {
             Write-Host "Using existing HuduAPI fork at $HAPImodulePath." -ForegroundColor DarkGray
         }
-    } else {
-        Write-Host "HuduAPI fork loading is disabled. PSGallery will only be used if AllowHuduGalleryFallback is true."
     }
 
     Remove-Module HuduAPI -Force -ErrorAction SilentlyContinue
-    if (Test-HuduApiModuleLayout -ModulePath $HAPImodulePath) {
+    if ($HuduApiSource -eq 'Gallery') {
+        $installedHuduApi = Get-Module -ListAvailable -Name HuduAPI | Sort-Object Version -Descending | Select-Object -First 1
+        $latestHuduApi = $null
+        try {
+            $latestHuduApi = Find-Module -Name HuduAPI -Repository PSGallery -ErrorAction Stop
+        } catch {
+            Write-Warning "Could not query PSGallery for HuduAPI: $($_.Exception.Message)"
+        }
+
+        if ($latestHuduApi -and (-not $installedHuduApi -or $installedHuduApi.Version -lt [version]$latestHuduApi.Version)) {
+            Write-Host "Installing HuduAPI $($latestHuduApi.Version) from PSGallery (installed: $($installedHuduApi.Version ?? 'none'))." -ForegroundColor Cyan
+            Install-Module -Name HuduAPI -RequiredVersion $latestHuduApi.Version -Repository PSGallery -Scope CurrentUser -Force -AllowClobber -ErrorAction Stop
+            $installedHuduApi = Get-Module -ListAvailable -Name HuduAPI | Sort-Object Version -Descending | Select-Object -First 1
+        }
+
+        if (-not $installedHuduApi) {
+            throw "HuduAPI is not installed and PSGallery could not be reached. Run: Install-Module HuduAPI -Scope CurrentUser"
+        }
+        if ($installedHuduApi.Version -lt $MinimumGalleryHuduApiVersion) {
+            throw "HuduAPI $($installedHuduApi.Version) is older than the minimum $MinimumGalleryHuduApiVersion. Run: Install-Module HuduAPI -Scope CurrentUser -Force"
+        }
+
+        Import-Module -Name HuduAPI -RequiredVersion $installedHuduApi.Version -Force -ErrorAction Stop
+        Write-Host "HuduAPI $($installedHuduApi.Version) imported from $($installedHuduApi.ModuleBase)" -ForegroundColor Green
+    } elseif (Test-HuduApiModuleLayout -ModulePath $HAPImodulePath) {
         $huduApiManifestPath = [System.IO.Path]::ChangeExtension($HAPImodulePath, ".psd1")
         $huduApiImportPath = if (Test-Path -LiteralPath $huduApiManifestPath -PathType Leaf) { $huduApiManifestPath } else { $HAPImodulePath }
         Import-Module $huduApiImportPath -Force -ErrorAction Stop

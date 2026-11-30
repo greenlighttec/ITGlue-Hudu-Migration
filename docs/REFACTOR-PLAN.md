@@ -166,24 +166,34 @@ Every write sets both `ITG Date Last Updated` and `Imported from ITGlue`.
 
 From the line-by-line review of fork `main`. "Hudu" = status in the Hudu fork's `main`.
 
-| # | Defect | Location (fork main) | Hudu | Stage |
-|---|---|---|---|---|
-| 1 | `continue` in `ForEach-Object` skipped whole asset population | Assets populate | fixed | **fixed on this branch** |
-| — | stale `$UpdatedHuduAsset` carried previous asset's object | Assets populate | fixed | **fixed on this branch** |
-| — | missing layout fields made create/update fail | Layouts/Assets | not addressed | **fixed on this branch** |
-| 2 | resume skips building `ITGCompaniesHashTable`, `ScopedCompanyIds`, `ITGLocations` | Companies section | not checked | step 2 |
-| 3 | archive decision uses leftover `$itgimport` | `Private/Import-Items.ps1:121` | fixed | step 3 |
-| 4 | domain passwords created with `passwordable_type = 'Asset'` and a website ID | Passwords | fixed (company scope + relation) | step 5 |
-| 5 | asset link rewrite only touches `itglue_url/id/imported` fields (inverted) | LinkRewrite | present | step 6 |
-| 6 | asset-password link rewrite uses the asset ID as a password ID | LinkRewrite | present | step 6 |
-| 7 | image `<a>` link filter never references `$_` | Article bodies | present | step 6 |
-| 8 | `$fullImgUrl` not reset for ITG-URL images (wrong image uploaded) | Article bodies | not checked | step 6 |
-| 9 | layout-by-layout option passes `2` to `Confirm-Import`, which only handles `S` | Layouts | present | step 3 |
-| 10 | required-field lookup uses `name` instead of `name-key`; `-gt 1` should be `-gt 0` | Layouts | present | step 3 |
-| 11 | `$settings` null on command-line runs: `IncludeITGlueID`, `SplitConfigurations` ignored; `Join-Path $settings.MigrationLogs` fails | several | present | step 2 |
-| 12 | company type dropped when no primary location | Companies | fixed | step 4 |
-| 13 | OTP secret printed to console in invalid-OTP warning | Passwords | present | step 5 |
-| 14 | wrap-up activates every Hudu layout and re-enables monitoring on pre-existing websites | WrapUp | not checked | step 6 |
+| # | Defect | Hudu fork | Status on this branch |
+|---|---|---|---|
+| 1 | `continue` in `ForEach-Object` skipped whole asset population | fixed | fixed |
+| — | stale `$UpdatedHuduAsset` carried previous asset's object | fixed | fixed |
+| — | missing layout fields made create/update fail | not addressed | fixed (`Sync-HuduLayoutFields`, `Repair-HuduAssetPopulation`) |
+| 2 | resume skipped building `ITGCompaniesHashTable`, `ScopedCompanyIds`, `ITGLocations` | not checked | fixed (rebuilt after Companies; Locations fetched if missing) |
+| 3 | archive decision used leftover `$itgimport` | fixed | fixed |
+| 4 | domain passwords created with `passwordable_type = 'Asset'` and a website ID | fixed | fixed (company scope + website relation, same as Hudu fork) |
+| 5 | asset link rewrite only touched `itglue_url/id/imported` fields; body was a hashtable passed to a string parameter | present | fixed (content fields only, rich/plain by content, via `Set-HuduAsset`) |
+| 6 | asset-password link rewrite used the asset ID as a password ID | present | fixed (block removed; embedded passwords live in asset fields) |
+| 7 | image `<a>` link filter never referenced `$_` | present | fixed (parent `<a>`, else link containing the image) |
+| 8 | image path variables not reset per image | not checked | fixed |
+| 9 | layout-by-layout option never prompted | present | fixed |
+| 10 | required-field lookup used `name` instead of `name-key`; `-gt 1` | present | fixed |
+| 11 | `$settings` null on settings-file runs | present | fixed (filled from `$environmentSettings`) |
+| 12 | company type dropped when no primary location | fixed | fixed |
+| 13 | OTP secret printed in invalid-OTP warning | present | fixed |
+| 14 | wrap-up activated every Hudu layout and re-enabled monitoring on pre-existing websites | not checked | fixed (migration layouts / created websites only) |
+| 15 | duplicate IT Glue company names matched the first Hudu company | not checked | fixed (match on de-duplicated name) |
+| 16 | `$null` added to `$MatchedConfigurations` for empty config types | not checked | fixed |
+| 17 | GUI runs ignored `ResumePrevious` | not checked | fixed |
+| 18 | `.\` relative paths depended on the current folder | not checked | fixed (`$PSScriptRoot`) |
+| 19 | stale/incorrect values in messages, dead `NewPasswordObject`, invalid-XML regex using `\x` with 4–5 hex digits | not checked | fixed |
+| 20 | password create failures reused the previous `$HuduNewPassword` | not checked | fixed (reset + try/catch + manual action) |
+| 21 | HuduAPI loaded from GitHub fork each run; PSGallery disabled | — | fixed: PSGallery latest stable by default (min 4.1.2), `Fork` selectable via `$HuduApiSourcePreference` / `HUDUAPI_SOURCE` |
+| 22 | dead copies `Public/Start-FlexAssets.ps1`, `Public/Start-ITGlueToHuduURLRewrite.ps1` | — | removed |
+
+Not yet addressed: `Public/Articles-Anywhere.ps1` has its own fork loader; empty `Public/Start-*.ps1` stubs kept for the stage split.
 
 ## 7. Testing
 

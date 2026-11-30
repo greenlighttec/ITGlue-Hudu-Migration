@@ -76,6 +76,7 @@ $ImportCompanies                     = $true  # default true;
 $ImportLocations                     = $true  # default true;
 $ImportDomains                       = $true  # default true;
 $DisableWebsiteMonitoring            = $true  # default true;
+$HuduApiSourcePreference            = "Gallery"  # "Gallery" (default): latest stable HuduAPI from PSGallery. "Fork": Hudu-Technologies-Inc GitHub fork, bundled HAPI.zip as fallback.
 $ImportConfigurations                = $true  # default true;
 $ImportContacts                      = $true  # default true;
 $ImportFlexibleAssetLayouts          = $true  # default true;
