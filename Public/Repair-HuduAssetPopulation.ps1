@@ -1,0 +1,240 @@
+# Repair / re-populate flexible assets whose population failed (e.g. fields missing on an existing Hudu layout).
+#
+# Use from the same PowerShell session the migration ran in (needs $AllFields, $MatchedLayouts, $MatchedCompanies,
+# $MatchedContacts, $MatchedConfigurations, $MatchedLocations, $MatchedWebsites, $MatchedAssets in scope):
+#
+#   . .\Public\Repair-HuduAssetPopulation.ps1
+#   $MissingAssets[0] | Repair-HuduAssetPopulation -DryRun     # shows missing fields + payload, writes nothing
+#   $MissingAssets[0] | Repair-HuduAssetPopulation             # creates missing fields, populates the asset
+#   $MissingAssets[0].HuduObject                               # now the populated Hudu asset
+#
+# Each input object is updated in place (HuduID, HuduObject, Imported), so the entry inside $MatchedAssets is fixed too
+# when $MissingAssets holds references to those same objects.
+
+if (-not (Get-Command -Name Sync-HuduLayoutFields -ErrorAction SilentlyContinue)) {
+    . (Join-Path $PSScriptRoot 'Sync-HuduLayoutFields.ps1')
+}
+
+function Get-RepairPasswordIds {
+    param($ITGValues)
+    @(
+        $ITGValues
+        $ITGValues.values
+    ) | ForEach-Object {
+        if ($null -ne $_) {
+            $candidate = if ($_.PSObject.Properties['id']) { $_.id }
+                elseif ($_.PSObject.Properties['resource-id']) { $_.'resource-id' }
+                elseif ($_.PSObject.Properties['resource_id']) { $_.'resource_id' }
+                elseif ($_ -is [string] -or $_.GetType().IsValueType) { $_ }
+                else { $null }
+            if (-not [string]::IsNullOrWhiteSpace([string]$candidate)) { [string]$candidate }
+        }
+    } | Select-Object -Unique
+}
+
+function ConvertTo-RepairTagValue {
+    # AssetTag field value: JSON array of {id,name} for linked items that exist in Hudu.
+    param($LinkedItems)
+    $links = @($LinkedItems | Where-Object { $_ } | ForEach-Object {
+        $id = $_.HuduID ?? $_.id
+        if (-not [string]::IsNullOrWhiteSpace([string]$id)) { [pscustomobject]@{ id = $id; name = ($_.Name ?? $_.name) } }
+    })
+    if ($links.Count -eq 0) { return $null }
+    return ($links | ConvertTo-Json -Compress -AsArray | Out-String).Trim()
+}
+
+function Get-RepairAssetPayload {
+    # Builds the full field payload for one IT Glue flexible asset (same rules as the main script's populate loop).
+    param([Parameter(Mandatory)]$UpdateAsset, [Parameter(Mandatory)][int]$HuduAssetId)
+
+    $out = [pscustomobject]@{
+        Fields          = [ordered]@{}
+        Relations       = [System.Collections.ArrayList]@()
+        WebsiteIds      = [System.Collections.ArrayList]@()
+        AssetPasswords  = [System.Collections.ArrayList]@()
+        ManualActions   = [System.Collections.ArrayList]@()
+        Unmapped        = [System.Collections.ArrayList]@()
+    }
+    $itg = $UpdateAsset.ITGObject
+    $typeId = "$($itg.attributes.'flexible-asset-type-id')"
+
+    # Identity/date fields: also backfills older assets so later runs can match by IT Glue ID.
+    $out.Fields['Imported From ITGlue'] = Get-Date -Format 'o'
+    $out.Fields['ITGlue URL'] = $itg.attributes.'resource-url'
+    $out.Fields['ITGlue ID'] = "$($itg.id)"
+    $created = Get-CoercedDate $itg.attributes.'created-at'
+    $updated = Get-CoercedDate $itg.attributes.'updated-at'
+    if ($created) { $out.Fields['ITG Date Created'] = $created }
+    if ($updated) { $out.Fields['ITG Date Last Updated'] = $updated }
+
+    $passwordsRaw = $ITGPasswordsRaw
+    if (-not $passwordsRaw -and $ITGLueExportPath -and (Test-Path (Join-Path $ITGLueExportPath 'passwords.csv'))) {
+        $passwordsRaw = Import-Csv -Path (Join-Path $ITGLueExportPath 'passwords.csv')
+    }
+
+    foreach ($trait in @($itg.attributes.traits.PSObject.Properties)) {
+        $ITGParsed = $trait.Name
+        $ITGValues = $trait.Value
+        $field = $AllFields | Where-Object { "$($_.IGLayoutID)" -eq $typeId -and $_.ITGParsedName -eq $ITGParsed } | Select-Object -First 1
+        if (-not $field) { $null = $out.Unmapped.Add($ITGParsed); continue }
+        $key = "$($field.HuduParsedName)"
+
+        switch ($field.FieldType) {
+            'Date' {
+                $raw = ($ITGValues.values ?? $ITGValues) -as [string]
+                $d = Get-CoercedDate -InputDate $raw -Cutoff '1000-01-01' -OutputFormat 'MM/DD/YYYY'
+                if ($d) { $out.Fields[$key] = "$d" }
+            }
+            'Tag' {
+                $ids = @($ITGValues.values | ForEach-Object { "$($_.id)" } | Where-Object { $_ })
+                switch ($field.FieldSubType) {
+                    'Contacts'          { $v = ConvertTo-RepairTagValue ($MatchedContacts | Where-Object { "$($_.ITGID)" -in $ids }); if ($v) { $out.Fields[$key] = $v } }
+                    'Configurations'    { $v = ConvertTo-RepairTagValue ($MatchedConfigurations | Where-Object { "$($_.ITGID)" -in $ids }); if ($v) { $out.Fields[$key] = $v } }
+                    'Locations'         { $v = ConvertTo-RepairTagValue ($MatchedLocations | Where-Object { "$($_.ITGID)" -in $ids }); if ($v) { $out.Fields[$key] = $v } }
+                    'FlexibleAssetType' { $v = ConvertTo-RepairTagValue ($MatchedAssets | Where-Object { "$($_.ITGID)" -in $ids }); if ($v) { $out.Fields[$key] = $v } }
+                    'Documents'         { foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'Article'; itg_to_id = $i }) } }
+                    'Passwords'         { foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'AssetPassword'; itg_to_id = $i }) } }
+                    'Organizations'     { foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'Company'; itg_to_id = $i }) } }
+                    'Checklists'        { foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'Procedure'; itg_to_id = $i }) } }
+                    'ChecklistTemplates'{ foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'Procedure'; itg_to_id = $i }) } }
+                    'Domains'           { foreach ($w in @($MatchedWebsites | Where-Object { "$($_.ITGID)" -in $ids -and $_.HuduID })) { $null = $out.WebsiteIds.Add($w.HuduID) } }
+                    default             { Write-Host "Tag type $($field.FieldSubType) on '$($field.FieldName)' is not supported; skipped." -ForegroundColor Yellow }
+                }
+            }
+            'Password' {
+                $set = $false
+                foreach ($pwId in Get-RepairPasswordIds $ITGValues) {
+                    $p = (Get-ITGluePasswords -id $pwId -include related_items).data
+                    $value = ($passwordsRaw | Where-Object { $_.id -eq $p.id } | Select-Object -First 1).password
+                    $status = 'Skipped'
+                    if ($value -and -not $set) { $out.Fields[$key] = $value; $set = $true; $status = 'Into Asset' }
+                    elseif ($value) { $status = 'Manual Review - Additional Embedded Password' }
+                    if ($p) {
+                        $null = $out.AssetPasswords.Add([pscustomobject]@{ Name = $p.attributes.name; ITGID = $p.id; HuduID = $HuduAssetId; Matched = $true; ITGObject = $p; Imported = $status })
+                    }
+                }
+            }
+            'Number' { $out.Fields[$key] = [string](Get-CastIfNumeric "$ITGValues") }
+            'Upload' { }   # handled by Add-HuduAttachmentsViaAPI.ps1 during wrap-up
+            default  { $out.Fields[$key] = [string]"$ITGValues" }
+        }
+    }
+
+    # Drop empty values the same way the main loop does.
+    foreach ($k in @($out.Fields.Keys)) {
+        $v = $out.Fields[$k]
+        if ($null -eq $v -or ($v -is [string] -and ([string]::IsNullOrWhiteSpace($v) -or $v.Trim() -in @('[]', '[,]', '[,,]', 'null')))) { $out.Fields.Remove($k) }
+    }
+    return $out
+}
+
+function Repair-HuduAssetPopulation {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline)]$UpdateAsset,
+        [switch]$DryRun
+    )
+    process {
+        $itg = $UpdateAsset.ITGObject
+        $name = $itg.attributes.name ?? $UpdateAsset.Name
+        Write-Host "=== $name (ITG $($itg.id))" -ForegroundColor Cyan
+
+        # 1. Target layout and company: from the Hudu object if present, else from the migration logs.
+        $layoutId = $UpdateAsset.HuduObject.asset_layout_id
+        if (-not $layoutId) { $layoutId = ($MatchedLayouts | Where-Object { "$($_.ITGID)" -eq "$($itg.attributes.'flexible-asset-type-id')" } | Select-Object -First 1).HuduID }
+        $companyId = $UpdateAsset.HuduObject.company_id
+        if (-not $companyId) { $companyId = ($MatchedCompanies | Where-Object { "$($_.ITGID)" -eq "$($itg.attributes.'organization-id')" } | Select-Object -First 1).HuduID }
+        if (-not $layoutId -or -not $companyId) {
+            Write-Host "Cannot resolve Hudu layout ($layoutId) or company ($companyId); skipped." -ForegroundColor Red
+            return
+        }
+        $layoutId = [int]$layoutId; $companyId = [int]$companyId
+
+        # 2. Existing Hudu asset: by HuduID, else by ITGlue ID field, else a single exact name match in the company/layout.
+        $huduAsset = $null
+        if ("$($UpdateAsset.HuduID)" -match '^\d+$' -and [int]$UpdateAsset.HuduID -gt 0) {
+            $huduAsset = Get-HuduAssets -Id ([int]$UpdateAsset.HuduID) | Select-Object -First 1
+        }
+        if (-not $huduAsset) {
+            $candidates = @(Get-HuduAssets -AssetLayoutId $layoutId -CompanyId $companyId)
+            $huduAsset = $candidates | Where-Object { @($_.fields | Where-Object { (Get-HuduFieldKey $_.label) -eq 'itglue_id' -and "$($_.value)" -eq "$($itg.id)" }).Count -gt 0 } | Select-Object -First 1
+            if (-not $huduAsset) {
+                $byName = @($candidates | Where-Object { $_.name -eq $name })
+                if ($byName.Count -eq 1) { $huduAsset = $byName[0] }
+                elseif ($byName.Count -gt 1) {
+                    Write-Host "$($byName.Count) Hudu assets named '$name' in this company/layout (ids: $($byName.id -join ', ')). Set `$obj.HuduID to the right one and re-run." -ForegroundColor Red
+                    return
+                }
+            }
+            if ($huduAsset) { Write-Host "Found existing Hudu asset $($huduAsset.id)" -ForegroundColor DarkGray }
+        }
+
+        # 3. Payload.
+        $payload = Get-RepairAssetPayload -UpdateAsset $UpdateAsset -HuduAssetId ([int]($huduAsset.id ?? 0))
+        $fieldNames = @($payload.Fields.Keys | ForEach-Object { ($_ -replace '_', ' ').Trim() })
+
+        # 4. Fields missing on the layout, with the type IT Glue defines for them.
+        $liveKeys = Get-HuduLayoutFieldKeys -LayoutId $layoutId -Refresh
+        $missing = @($fieldNames | Where-Object { -not $liveKeys.Contains((Get-HuduFieldKey $_)) })
+        $specsByKey = @{}
+        foreach ($s in Get-MigrationLayoutFieldSpecs -ITGLayoutId "$($itg.attributes.'flexible-asset-type-id')" -AllFields $AllFields) { $specsByKey[(Get-HuduFieldKey $s.label)] = $s }
+        $toCreate = @($missing | ForEach-Object { $specsByKey[(Get-HuduFieldKey $_)] } | Where-Object { $_ })
+        $noSpec = @($missing | Where-Object { -not $specsByKey.ContainsKey((Get-HuduFieldKey $_)) })
+
+        if ($DryRun) {
+            Write-Host "Layout $layoutId, company $companyId, Hudu asset: $(if ($huduAsset) { $huduAsset.id } else { '<would create>' })"
+            Write-Host "Fields to create on layout:" ; $toCreate | ForEach-Object { Write-Host "  + $($_.label) [$($_.field_type)]" -ForegroundColor Yellow }
+            if ($noSpec.Count) { Write-Host "Missing with no definition (would be dropped): $($noSpec -join ', ')" -ForegroundColor Red }
+            Write-Host "Payload:"; $payload.Fields.GetEnumerator() | ForEach-Object { Write-Host ("  {0} = {1}" -f $_.Key, $(if ("$($_.Value)".Length -gt 80) { "$($_.Value)".Substring(0, 80) + '...' } else { $_.Value })) }
+            if ($payload.Unmapped.Count) { Write-Host "IT Glue traits with no field mapping: $($payload.Unmapped -join ', ')" -ForegroundColor Yellow }
+            return [pscustomobject]@{ LayoutId = $layoutId; CompanyId = $companyId; HuduAssetId = $huduAsset.id; Create = $toCreate; NoDefinition = $noSpec; Payload = $payload }
+        }
+
+        if ($toCreate.Count -gt 0) {
+            $sync = Sync-HuduLayoutFields -LayoutId $layoutId -DesiredFields $toCreate
+            if ($sync.Failed.Count) { Write-Host "Field creation failed: $($sync.Failed -join ', ') $($sync.Error)" -ForegroundColor Red }
+        }
+        $liveKeys = Get-HuduLayoutFieldKeys -LayoutId $layoutId -Refresh
+        $fields = @(foreach ($e in $payload.Fields.GetEnumerator()) {
+            $label = ($e.Key -replace '_', ' ').Trim()
+            if ($liveKeys.Contains((Get-HuduFieldKey $label))) { @{ $label = $e.Value } } else { Write-Host "Dropping '$label' (not on layout)" -ForegroundColor Yellow }
+        })
+
+        # 5. Write.
+        $result = $null; $err = $null
+        try {
+            if ($huduAsset) {
+                $result = (Set-HuduAsset -asset_id $huduAsset.id -name $name -company_id $companyId -asset_layout_id $layoutId -fields $fields -ErrorAction Stop).asset
+            } else {
+                $result = (New-HuduAsset -name $name -company_id $companyId -asset_layout_id $layoutId -fields $fields -ErrorAction Stop).asset
+            }
+        } catch { $err = $_.Exception.Message }
+        if (-not $result) {
+            Write-Host "Write failed for '$name': $($err ?? 'Hudu returned no asset (see the HuduAPI error log)')" -ForegroundColor Red
+            $UpdateAsset.Imported = 'Update-Failed'
+            return
+        }
+
+        # 6. Record.
+        $UpdateAsset.HuduID = $result.id
+        $UpdateAsset.HuduObject = $result
+        $UpdateAsset.Imported = 'Created-By-Script'
+
+        foreach ($wid in $payload.WebsiteIds) {
+            try { $null = New-HuduRelation -FromableType 'Asset' -ToableType 'Website' -FromableID $result.id -ToableID $wid } catch { Write-Host "Website relation $wid failed: $($_.Exception.Message)" -ForegroundColor Yellow }
+        }
+        foreach ($r in $payload.Relations) { $r.hudu_from_id = $result.id }
+        foreach ($pair in @(@('RelationsToCreate', $payload.Relations), @('MatchedAssetPasswords', $payload.AssetPasswords))) {
+            $list = Get-Variable -Name $pair[0] -Scope 1 -ValueOnly -ErrorAction SilentlyContinue
+            if (-not $list -or $list.IsFixedSize) {
+                $list = [System.Collections.ArrayList]@(@($list) | Where-Object { $_ })
+                Set-Variable -Name $pair[0] -Scope 1 -Value $list
+            }
+            foreach ($item in $pair[1]) { $null = $list.Add($item) }
+        }
+
+        $written = @($result.fields | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.value) }).Count
+        Write-Host "Populated '$name' -> Hudu asset $($result.id) ($written non-empty fields). $($result.url)" -ForegroundColor Green
+        return $UpdateAsset
+    }
+}
