@@ -79,6 +79,7 @@ $FontAwesomeUpgrade = Get-FontAwesomeMap
 . $PSScriptRoot\Public\NetworkInformation.ps1
 . $PSScriptRoot\Public\PreFlightTests.ps1
 . $PSScriptRoot\Public\ReplaceAttachmentLinks.ps1
+. $PSScriptRoot\Public\Sync-HuduLayoutFields.ps1
 $JobStartTime = $JobStartTime ?? @{}
 $MigrationJobTimeline = $MigrationJobTimeline ?? [System.Collections.ArrayList]@()
 . $PSScriptRoot\Public\Timed-Job.ps1
@@ -1525,7 +1526,12 @@ if ($ResumeFound -eq $true -and (Test-Path "$MigrationLogs\AssetLayouts.json")) 
 
             }
 
-            $null = Set-HuduAssetLayout -id $UpdateLayout.HuduID  -name $UpdateLayout.HuduObject.Name -icon $UpdateLayout.HuduObject.icon -color $UpdateLayout.HuduObject.color -icon_color $UpdateLayout.HuduObject.icon_color -include_passwords $true -include_photos $true -include_comments $true -include_files $true -fields @($UpdateLayoutFields)
+            if ($UpdateLayout.Imported -eq "Pre-Existing") {
+                # Layout already existed in Hudu: only append missing IT Glue fields (and ITGlue meta fields); never replace or retype existing fields.
+                $null = Sync-HuduLayoutFields -LayoutId ([int]$UpdateLayout.HuduID) -DesiredFields @(@(Get-ITGlueMetaLayoutFields) + @($UpdateLayoutFields))
+            } else {
+                $null = Set-HuduAssetLayout -id $UpdateLayout.HuduID  -name $UpdateLayout.HuduObject.Name -icon $UpdateLayout.HuduObject.icon -color $UpdateLayout.HuduObject.color -icon_color $UpdateLayout.HuduObject.icon_color -include_passwords $true -include_photos $true -include_comments $true -include_files $true -fields @($UpdateLayoutFields)
+            }
             $UpdatedLayout = Get-HuduAssetLayouts -layoutid $UpdateLayout.HuduID
             Write-Host "Finished $($UpdateLayout.HuduObject.Name)"
             $UpdateLayout.HuduObject = $UpdatedLayout
@@ -1559,6 +1565,8 @@ if ($ResumeFound -eq $true -and (Test-Path "$MigrationLogs\Assets.json")) {
         $RelationsToCreate = [System.Collections.ArrayList]@()
         $MatchedAssets = [System.Collections.ArrayList]@()
         $MatchedAssetPasswords = [System.Collections.ArrayList]@()
+        $LayoutFieldSyncResults = [System.Collections.ArrayList]@()
+        $FailedAssetWrites = [System.Collections.ArrayList]@()
 
         #We need to do a first pass creating empty assets with just the ITG migrated data. This builds an array we need to use to lookup relations when populating the entire assets
         
@@ -1576,6 +1584,12 @@ if ($ResumeFound -eq $true -and (Test-Path "$MigrationLogs\Assets.json")) {
                 continue
             }
 
+            # Make sure every field this migration writes exists on the target layout before creating assets in it.
+            $layoutFieldSync = Sync-HuduLayoutFields -LayoutId ([int]$Layout.HuduObject.id) -DesiredFields @(Get-MigrationLayoutFieldSpecs -HuduLayoutId ([int]$Layout.HuduObject.id) -AllFields $AllFields)
+            if ($layoutFieldSync.Added.Count -gt 0 -or $layoutFieldSync.Failed.Count -gt 0 -or $layoutFieldSync.TypeMismatches.Count -gt 0) {
+                $null = $LayoutFieldSyncResults.Add($layoutFieldSync)
+            }
+
             Write-Host "Creating base assets for $($layout.name)"
             foreach ($ITGAsset in $Layout.ITGAssets) {
                 # Match Company
@@ -1589,7 +1603,22 @@ if ($ResumeFound -eq $true -and (Test-Path "$MigrationLogs\Assets.json")) {
                     'ITG Date Last Updated' = $(Get-CoercedDate $ITGAsset.attributes.'updated-at')                    
                 }
 			
-                $NewHuduAsset = (New-HuduAsset -name $ITGAsset.attributes.name -company_id $HuduCompanyID -asset_layout_id $Layout.HuduObject.id -fields $AssetFields).asset
+                $NewHuduAsset = $null
+                $createError = $null
+                try {
+                    $NewHuduAsset = (New-HuduAsset -name $ITGAsset.attributes.name -company_id $HuduCompanyID -asset_layout_id $Layout.HuduObject.id -fields $AssetFields -ErrorAction Stop).asset
+                } catch {
+                    $createError = $_.Exception.Message
+                }
+                if (-not $NewHuduAsset -or -not $NewHuduAsset.id) {
+                    Write-Host "Failed to create base asset $($ITGAsset.attributes.name) in $($Layout.Name): $($createError ?? 'Hudu returned no asset')" -ForegroundColor Red
+                    $null = $FailedAssetWrites.Add([pscustomobject]@{
+                        Stage = 'Create'; Name = $ITGAsset.attributes.name; ITGID = $ITGAsset.id; HuduID = $null
+                        HuduLayoutID = $Layout.HuduObject.id; CompanyID = $HuduCompanyID; Error = ($createError ?? 'Hudu returned no asset')
+                        Fields = $AssetFields; ITG_URL = $ITGAsset.attributes.'resource-url'
+                    })
+                    continue
+                }
 
                 $AssetDetails = [PSCustomObject]@{
                     "Name"       = $ITGAsset.attributes.name
@@ -1630,7 +1659,8 @@ if ($ResumeFound -eq $true -and (Test-Path "$MigrationLogs\Assets.json")) {
                             if ($field.HuduLayoutField.required) {
                                 $ReturnData = (Get-Date).ToString('MM/dd/yyyy', [CultureInfo]::InvariantCulture)
                             } else {
-                                continue
+                                # 'return' skips this trait only. 'continue' here would jump the outer foreach and skip the whole asset update.
+                                return
                             }
                         }
                         $null = $AssetFields.add("$($field.HuduParsedName)", ("$ReturnData"))
@@ -1805,7 +1835,7 @@ if ($ResumeFound -eq $true -and (Test-Path "$MigrationLogs\Assets.json")) {
                         $null = $AssetFields.add("$($field.HuduParsedName)", [string]"$coerced")
                     } elseif ($field.FieldType -ieq "Upload") {
                         $UploadFieldsArePresent = $true
-                        continue
+                        return
                     } else {
                         $null = $AssetFields.add("$($field.HuduParsedName)", [string]"$($_.value)")
                     }
@@ -1827,10 +1857,65 @@ if ($ResumeFound -eq $true -and (Test-Path "$MigrationLogs\Assets.json")) {
 
                 $CleanedAssetFields += @{ $fieldName = $value }
             }
-            $UpdatedHuduAsset = (Set-HuduAsset -asset_id $UpdateAsset.HuduID -name $UpdateAsset.name -company_id $($UpdateAsset.HuduObject.company_id) -asset_layout_id $UpdateAsset.HuduObject.asset_layout_id -fields $CleanedAssetFields).asset
+            # Reset per asset: a failed call must never leave the previous asset's object in this variable.
+            $UpdatedHuduAsset = $null
+            $updateError = $null
+            $droppedFields = @()
 
-            $UpdateAsset.HuduObject = $UpdatedHuduAsset
-            $UpdateAsset.Imported = "Created-By-Script"
+            if ([string]::IsNullOrWhiteSpace([string]$UpdateAsset.HuduID)) {
+                $updateError = 'Asset has no Hudu ID (base asset was not created)'
+            } else {
+                # Add any field the layout is missing; whatever still can't be added is dropped from this payload so the rest saves.
+                $payloadFieldNames = @($CleanedAssetFields | ForEach-Object { @($_.Keys) } | Where-Object { $_ })
+                $droppedFields = @(Confirm-HuduAssetFieldsOnLayout -HuduLayoutId ([int]$UpdateAsset.HuduObject.asset_layout_id) -FieldNames $payloadFieldNames -AllFields $AllFields)
+                if ($droppedFields.Count -gt 0) {
+                    $droppedKeys = @($droppedFields | ForEach-Object { Get-HuduFieldKey $_ })
+                    $CleanedAssetFields = @($CleanedAssetFields | Where-Object { (Get-HuduFieldKey "$(@($_.Keys)[0])") -notin $droppedKeys })
+                    Write-Host "Dropping field(s) not present on layout for $($UpdateAsset.Name): $($droppedFields -join ', ')" -ForegroundColor Yellow
+                }
+                try {
+                    $UpdatedHuduAsset = (Set-HuduAsset -asset_id $UpdateAsset.HuduID -name $UpdateAsset.name -company_id $($UpdateAsset.HuduObject.company_id) -asset_layout_id $UpdateAsset.HuduObject.asset_layout_id -fields $CleanedAssetFields -ErrorAction Stop).asset
+                } catch {
+                    $updateError = $_.Exception.Message
+                }
+                if (-not $UpdatedHuduAsset -and -not $updateError) { $updateError = 'Hudu returned no asset for the update' }
+            }
+
+            if ($UpdatedHuduAsset) {
+                $UpdateAsset.HuduObject = $UpdatedHuduAsset
+                $UpdateAsset.Imported = "Created-By-Script"
+            } else {
+                # Keep the first-pass HuduObject so this entry still points at its own Hudu asset.
+                $UpdateAsset.Imported = "Update-Failed"
+                Write-Host "Failed to populate $($UpdateAsset.Name): $updateError" -ForegroundColor Red
+            }
+
+            if (-not $UpdatedHuduAsset -or $droppedFields.Count -gt 0) {
+                $null = $FailedAssetWrites.Add([pscustomobject]@{
+                    Stage = if ($UpdatedHuduAsset) { 'Update-PartialFields' } else { 'Update' }
+                    Name = $UpdateAsset.Name; ITGID = $UpdateAsset.ITGID; HuduID = $UpdateAsset.HuduID
+                    HuduLayoutID = $UpdateAsset.HuduObject.asset_layout_id; CompanyID = $UpdateAsset.HuduObject.company_id
+                    Error = $updateError; DroppedFields = $droppedFields; Fields = $CleanedAssetFields
+                    Hudu_URL = $UpdateAsset.HuduObject.url; ITG_URL = $UpdateAsset.ITGObject.attributes.'resource-url'
+                })
+                $null = $ManualActions.add([PSCustomObject]@{
+                    Document_Name = $UpdateAsset.Name
+                    Type          = "Asset - Field Population"
+                    Company_Name  = $UpdateAsset.HuduObject.company_name
+                    HuduID        = $UpdateAsset.HuduID
+                    Field_Name    = ($droppedFields -join ', ')
+                    Notes         = $(if ($UpdatedHuduAsset) { "Asset saved without field(s) that could not be added to the layout" } else { "Asset content update failed: $updateError" })
+                    Action        = "Review FailedAssetWrites.json for the payload and populate manually"
+                    Data          = $updateError
+                    Hudu_URL      = $UpdateAsset.HuduObject.url
+                    ITG_URL       = $UpdateAsset.ITGObject.attributes.'resource-url'
+                })
+            }
+        }
+        $FailedAssetWrites | ConvertTo-Json -Depth 20 | Out-File "$MigrationLogs\FailedAssetWrites.json"
+        $LayoutFieldSyncResults | ConvertTo-Json -Depth 10 | Out-File "$MigrationLogs\LayoutFieldSync.json"
+        if ($FailedAssetWrites.Count -gt 0) {
+            Write-Host "$($FailedAssetWrites.Count) asset create/update issue(s) recorded in $MigrationLogs\FailedAssetWrites.json" -ForegroundColor Yellow
         }
         if ($true -eq $UploadFieldsArePresent){
             Write-Host "One or more Upload fields were present on the assets, they will be processed during wrap-up" -ForegroundColor Yellow

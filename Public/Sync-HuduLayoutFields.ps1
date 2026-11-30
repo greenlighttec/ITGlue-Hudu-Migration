@@ -1,0 +1,188 @@
+# Additive asset layout field sync.
+# Ensures the fields a migration writes to exist on a Hudu asset layout before assets are created/updated.
+# Never removes or modifies existing fields; only appends missing ones at the next free position.
+
+$script:HuduLayoutFieldKeyCache = $script:HuduLayoutFieldKeyCache ?? @{}
+
+function Get-HuduFieldKey {
+    param([AllowNull()][string]$Label)
+    if ([string]::IsNullOrWhiteSpace($Label)) { return $null }
+    return (($Label.Trim().ToLowerInvariant()) -replace '[\s_]+', '_')
+}
+
+function Get-ITGlueMetaLayoutFields {
+    # Same definitions as the fields added to newly created flexible asset layouts.
+    return @(
+        @{ label = 'ITG Date Created';      field_type = 'Date'; show_in_list = 'true';  position = 498 },
+        @{ label = 'ITG Date Last Updated'; field_type = 'Date'; show_in_list = 'true';  position = 499 },
+        @{ label = 'Imported from ITGlue';  field_type = 'Date'; show_in_list = 'false'; position = 500 },
+        @{ label = 'ITGlue URL';            field_type = 'Text'; show_in_list = 'false'; position = 501 },
+        @{ label = 'ITGlue ID';             field_type = 'Text'; show_in_list = 'false'; position = 502 }
+    )
+}
+
+function ConvertTo-HuduLayoutFieldHashtable {
+    # Existing layout field (PSCustomObject from the API) -> hashtable that Set-HuduAssetLayout accepts.
+    # Mirrors HuduAPI's Set-HuduAssetLayoutField conversion so existing fields (with their ids) are re-sent unchanged.
+    param([Parameter(Mandatory)]$Field)
+    $ht = @{}
+    foreach ($p in $Field.PSObject.Properties) {
+        if ($null -ne $p.Value -and $p.Value -ne "") { $ht[$p.Name] = $p.Value }
+    }
+    return $ht
+}
+
+function Get-HuduLayoutFieldKeys {
+    param(
+        [Parameter(Mandatory)][int]$LayoutId,
+        [switch]$Refresh
+    )
+    if ($null -eq $script:HuduLayoutFieldKeyCache) { $script:HuduLayoutFieldKeyCache = @{} }
+    if (-not $Refresh -and $script:HuduLayoutFieldKeyCache.ContainsKey($LayoutId)) {
+        return $script:HuduLayoutFieldKeyCache[$LayoutId]
+    }
+    $layout = Get-HuduAssetLayouts -layoutid $LayoutId
+    $keys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($f in @($layout.fields)) {
+        $k = Get-HuduFieldKey $f.label
+        if ($k) { $null = $keys.Add($k) }
+    }
+    $script:HuduLayoutFieldKeyCache[$LayoutId] = $keys
+    return $keys
+}
+
+function Sync-HuduLayoutFields {
+    <#
+    Appends any DesiredFields (hashtables with at least label + field_type) whose label is not already on the layout.
+    Existing fields are re-sent as-is (with ids). New fields keep their requested position when it is free,
+    otherwise get max(position)+1. Added fields are never marked required (existing assets would not satisfy it).
+    Returns [pscustomobject]@{ LayoutId; Added; Failed; TypeMismatches; Error }
+    #>
+    param(
+        [Parameter(Mandatory)][int]$LayoutId,
+        [Parameter(Mandatory)][AllowEmptyCollection()][array]$DesiredFields
+    )
+
+    $result = [pscustomobject]@{ LayoutId = $LayoutId; Added = @(); Failed = @(); TypeMismatches = @(); Error = $null }
+
+    $layout = Get-HuduAssetLayouts -layoutid $LayoutId
+    if (-not $layout) {
+        $result.Error = "Layout $LayoutId not found"
+        return $result
+    }
+
+    $existingByKey = @{}
+    $usedPositions = [System.Collections.Generic.HashSet[int]]::new()
+    $maxPosition = 0
+    foreach ($f in @($layout.fields)) {
+        $k = Get-HuduFieldKey $f.label
+        if ($k) { $existingByKey[$k] = $f }
+        if ($null -ne $f.position) {
+            $pos = [int]$f.position
+            $null = $usedPositions.Add($pos)
+            if ($pos -gt $maxPosition) { $maxPosition = $pos }
+        }
+    }
+
+    $toAdd = [System.Collections.ArrayList]@()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($desired in @($DesiredFields | Where-Object { $_ })) {
+        $k = Get-HuduFieldKey $desired.label
+        if (-not $k -or -not $seen.Add($k)) { continue }
+
+        if ($existingByKey.ContainsKey($k)) {
+            $existingType = "$($existingByKey[$k].field_type)"
+            if ($desired.field_type -and $existingType -and $existingType -ine "$($desired.field_type)") {
+                $result.TypeMismatches += [pscustomobject]@{ Label = $desired.label; ExistingType = $existingType; IncomingType = $desired.field_type }
+            }
+            continue
+        }
+
+        $new = $desired.Clone()
+        $new.Remove('id')
+        $new['required'] = $false
+        $requested = if ($null -ne $new.position -and "$($new.position)" -match '^\d+$') { [int]$new.position } else { $null }
+        if ($null -eq $requested -or $usedPositions.Contains($requested)) {
+            $maxPosition++
+            $requested = $maxPosition
+        } elseif ($requested -gt $maxPosition) {
+            $maxPosition = $requested
+        }
+        $null = $usedPositions.Add($requested)
+        $new['position'] = $requested
+        $null = $toAdd.Add($new)
+    }
+
+    if ($toAdd.Count -eq 0) {
+        $null = Get-HuduLayoutFieldKeys -LayoutId $LayoutId -Refresh
+        return $result
+    }
+
+    $allFields = @(@($layout.fields) | ForEach-Object { ConvertTo-HuduLayoutFieldHashtable -Field $_ }) + @($toAdd)
+    Write-Host "Adding $($toAdd.Count) missing field(s) to Hudu layout '$($layout.name)' ($LayoutId): $(($toAdd | ForEach-Object { $_.label }) -join ', ')" -ForegroundColor Yellow
+
+    try {
+        $null = Set-HuduAssetLayout -id $layout.id -name $layout.name -icon $layout.icon -color $layout.color -icon_color $layout.icon_color `
+            -include_passwords $layout.include_passwords -include_photos $layout.include_photos `
+            -include_comments $layout.include_comments -include_files $layout.include_files -fields $allFields
+    } catch {
+        $result.Error = $_.Exception.Message
+    }
+
+    # Invoke-HuduRequest returns $null instead of throwing on API errors, so verify against the live layout.
+    $liveKeys = Get-HuduLayoutFieldKeys -LayoutId $LayoutId -Refresh
+    foreach ($added in $toAdd) {
+        if ($liveKeys.Contains((Get-HuduFieldKey $added.label))) { $result.Added += $added.label } else { $result.Failed += $added.label }
+    }
+    if ($result.Failed.Count -gt 0) {
+        Write-Host "Could not add field(s) to layout '$($layout.name)': $($result.Failed -join ', ') $($result.Error)" -ForegroundColor Red
+    }
+    foreach ($mm in $result.TypeMismatches) {
+        Write-Host "Layout '$($layout.name)' field '$($mm.Label)' exists as $($mm.ExistingType); IT Glue field is $($mm.IncomingType). Existing field kept." -ForegroundColor Yellow
+    }
+    return $result
+}
+
+function Get-MigrationLayoutFieldSpecs {
+    # Desired Hudu field definitions for one Hudu layout: ITGlue meta fields + supported IT Glue fields from $AllFields.
+    param(
+        [Parameter(Mandatory)][int]$HuduLayoutId,
+        [AllowNull()][array]$AllFields
+    )
+    $specs = [System.Collections.ArrayList]@()
+    foreach ($m in Get-ITGlueMetaLayoutFields) { $null = $specs.Add($m) }
+    foreach ($f in @($AllFields | Where-Object { $_ -and "$($_.HuduLayoutID)" -eq "$HuduLayoutId" -and $true -eq $_.Supported })) {
+        $lf = $f.HuduLayoutField
+        if ($null -eq $lf) { continue }
+        $ht = @{}
+        if ($lf -is [hashtable]) { $ht = $lf.Clone() } else { foreach ($p in $lf.PSObject.Properties) { $ht[$p.Name] = $p.Value } }
+        if (-not $ht.label) { $ht.label = $f.FieldName }
+        if (-not $ht.field_type) { continue }
+        $null = $specs.Add($ht)
+    }
+    return @($specs)
+}
+
+function Confirm-HuduAssetFieldsOnLayout {
+    # In-loop guard: given the field names about to be written, add any the layout lacks.
+    # Returns the field names that are still missing after the attempt (caller drops them from the payload).
+    param(
+        [Parameter(Mandatory)][int]$HuduLayoutId,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$FieldNames,
+        [AllowNull()][array]$AllFields
+    )
+    $keys = Get-HuduLayoutFieldKeys -LayoutId $HuduLayoutId
+    $missing = @($FieldNames | Where-Object { -not $keys.Contains((Get-HuduFieldKey $_)) })
+    if ($missing.Count -eq 0) { return @() }
+
+    $specsByKey = @{}
+    foreach ($s in Get-MigrationLayoutFieldSpecs -HuduLayoutId $HuduLayoutId -AllFields $AllFields) { $specsByKey[(Get-HuduFieldKey $s.label)] = $s }
+    $desired = foreach ($name in $missing) {
+        $spec = $specsByKey[(Get-HuduFieldKey $name)]
+        if ($spec) { $spec } else { @{ label = $name; field_type = 'Text'; show_in_list = 'false' } }
+    }
+    $null = Sync-HuduLayoutFields -LayoutId $HuduLayoutId -DesiredFields @($desired)
+
+    $keys = Get-HuduLayoutFieldKeys -LayoutId $HuduLayoutId
+    return @($FieldNames | Where-Object { -not $keys.Contains((Get-HuduFieldKey $_)) })
+}
