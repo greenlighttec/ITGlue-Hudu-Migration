@@ -144,14 +144,21 @@ function Sync-HuduLayoutFields {
 }
 
 function Get-MigrationLayoutFieldSpecs {
-    # Desired Hudu field definitions for one Hudu layout: ITGlue meta fields + supported IT Glue fields from $AllFields.
+    # Desired Hudu field definitions for one layout: ITGlue meta fields + supported IT Glue fields from $AllFields.
+    # Select the $AllFields entries by Hudu layout id, or by IT Glue flexible asset type id (-ITGLayoutId).
     param(
-        [Parameter(Mandatory)][int]$HuduLayoutId,
+        [int]$HuduLayoutId,
+        [string]$ITGLayoutId,
         [AllowNull()][array]$AllFields
     )
     $specs = [System.Collections.ArrayList]@()
     foreach ($m in Get-ITGlueMetaLayoutFields) { $null = $specs.Add($m) }
-    foreach ($f in @($AllFields | Where-Object { $_ -and "$($_.HuduLayoutID)" -eq "$HuduLayoutId" -and $true -eq $_.Supported })) {
+    $selected = if ($ITGLayoutId) {
+        @($AllFields | Where-Object { $_ -and "$($_.IGLayoutID)" -eq "$ITGLayoutId" -and $true -eq $_.Supported })
+    } else {
+        @($AllFields | Where-Object { $_ -and "$($_.HuduLayoutID)" -eq "$HuduLayoutId" -and $true -eq $_.Supported })
+    }
+    foreach ($f in $selected) {
         $lf = $f.HuduLayoutField
         if ($null -eq $lf) { continue }
         $ht = @{}
@@ -177,11 +184,12 @@ function Confirm-HuduAssetFieldsOnLayout {
 
     $specsByKey = @{}
     foreach ($s in Get-MigrationLayoutFieldSpecs -HuduLayoutId $HuduLayoutId -AllFields $AllFields) { $specsByKey[(Get-HuduFieldKey $s.label)] = $s }
-    $desired = foreach ($name in $missing) {
+    # Only create fields whose type is known; a guessed type (e.g. Text for a tag field) would store the wrong data.
+    $desired = @(foreach ($name in $missing) {
         $spec = $specsByKey[(Get-HuduFieldKey $name)]
-        if ($spec) { $spec } else { @{ label = $name; field_type = 'Text'; show_in_list = 'false' } }
-    }
-    $null = Sync-HuduLayoutFields -LayoutId $HuduLayoutId -DesiredFields @($desired)
+        if ($spec) { $spec } else { Write-Host "No field definition for '$name'; it will not be created." -ForegroundColor Yellow }
+    })
+    if ($desired.Count -gt 0) { $null = Sync-HuduLayoutFields -LayoutId $HuduLayoutId -DesiredFields $desired }
 
     $keys = Get-HuduLayoutFieldKeys -LayoutId $HuduLayoutId
     return @($FieldNames | Where-Object { -not $keys.Contains((Get-HuduFieldKey $_)) })
