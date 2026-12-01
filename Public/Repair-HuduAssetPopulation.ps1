@@ -183,6 +183,10 @@ function Repair-HuduAssetPopulation {
 
         if ($DryRun) {
             Write-Host "Layout $layoutId, company $companyId, Hudu asset: $(if ($huduAsset) { $huduAsset.id } else { '<would create>' })"
+            $huduApiModule = Get-Module HuduAPI | Select-Object -First 1
+            Write-Host "HuduAPI loaded: $($huduApiModule.Version) from $($huduApiModule.Path)"
+            $unknownTypes = @(Get-HuduFieldTypesUnknownToModule -Fields @((Get-HuduAssetLayouts -layoutid $layoutId).fields))
+            if ($unknownTypes.Count -gt 0) { Write-Host "Layout has field type(s) the loaded HuduAPI can't re-send ($($unknownTypes -join ', ')); field creation would use a direct API call." -ForegroundColor DarkYellow }
             Write-Host "Fields to create on layout:" ; $toCreate | ForEach-Object { Write-Host "  + $($_.label) [$($_.field_type)]" -ForegroundColor Yellow }
             if ($noSpec.Count) { Write-Host "Missing with no definition (would be dropped): $($noSpec -join ', ')" -ForegroundColor Red }
             Write-Host "Payload:"; $payload.Fields.GetEnumerator() | ForEach-Object { Write-Host ("  {0} = {1}" -f $_.Key, $(if ("$($_.Value)".Length -gt 80) { "$($_.Value)".Substring(0, 80) + '...' } else { $_.Value })) }
