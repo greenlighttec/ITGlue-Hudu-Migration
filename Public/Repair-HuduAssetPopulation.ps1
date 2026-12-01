@@ -139,22 +139,42 @@ function Repair-HuduAssetPopulation {
         $name = $itg.attributes.name ?? $UpdateAsset.Name
         Write-Host "=== $name (ITG $($itg.id))" -ForegroundColor Cyan
 
-        # 1. Target layout and company: from the Hudu object if present, else from the migration logs.
-        $layoutId = $UpdateAsset.HuduObject.asset_layout_id
-        if (-not $layoutId) { $layoutId = ($MatchedLayouts | Where-Object { "$($_.ITGID)" -eq "$($itg.attributes.'flexible-asset-type-id')" } | Select-Object -First 1).HuduID }
-        $companyId = $UpdateAsset.HuduObject.company_id
-        if (-not $companyId) { $companyId = ($MatchedCompanies | Where-Object { "$($_.ITGID)" -eq "$($itg.attributes.'organization-id')" } | Select-Object -First 1).HuduID }
+        # 0. A HuduObject that belongs to a different asset (left over from a failed update) is discarded, so it can
+        #    neither steer the layout/company below nor be mistaken for this asset afterwards.
+        if ($UpdateAsset.HuduObject -and "$($UpdateAsset.HuduID)" -match '^\d+$' -and "$($UpdateAsset.HuduObject.id)" -ne "$($UpdateAsset.HuduID)") {
+            Write-Host "HuduObject is asset $($UpdateAsset.HuduObject.id) but HuduID is $($UpdateAsset.HuduID); discarding the stale object." -ForegroundColor Yellow
+            $UpdateAsset.HuduObject = $null
+        }
+
+        # Expected target from the migration logs (IT Glue type -> Hudu layout, IT Glue org -> Hudu company).
+        $expectedLayoutId = ($MatchedLayouts | Where-Object { "$($_.ITGID)" -eq "$($itg.attributes.'flexible-asset-type-id')" } | Select-Object -First 1).HuduID
+        $expectedCompanyId = ($MatchedCompanies | Where-Object { "$($_.ITGID)" -eq "$($itg.attributes.'organization-id')" } | Select-Object -First 1).HuduID
+
+        # 1. Existing Hudu asset by HuduID. When found, its own layout and company are used, so an update never moves it.
+        $huduAsset = $null
+        if ("$($UpdateAsset.HuduID)" -match '^\d+$' -and [int]$UpdateAsset.HuduID -gt 0) {
+            $huduAsset = Get-HuduAssets -Id ([int]$UpdateAsset.HuduID) | Select-Object -First 1
+        }
+        if ($huduAsset) {
+            $layoutId = $huduAsset.asset_layout_id
+            $companyId = $huduAsset.company_id
+            if ($expectedLayoutId -and "$expectedLayoutId" -ne "$layoutId") {
+                Write-Host "Hudu asset $($huduAsset.id) is in layout $layoutId; the migration log maps this IT Glue type to layout $expectedLayoutId. Updating it where it is." -ForegroundColor Yellow
+            }
+            if ($expectedCompanyId -and "$expectedCompanyId" -ne "$companyId") {
+                Write-Host "Hudu asset $($huduAsset.id) is in company $companyId; the migration log maps this IT Glue org to company $expectedCompanyId. Updating it where it is." -ForegroundColor Yellow
+            }
+        } else {
+            $layoutId = $UpdateAsset.HuduObject.asset_layout_id ?? $expectedLayoutId
+            $companyId = $UpdateAsset.HuduObject.company_id ?? $expectedCompanyId
+        }
         if (-not $layoutId -or -not $companyId) {
             Write-Host "Cannot resolve Hudu layout ($layoutId) or company ($companyId); skipped." -ForegroundColor Red
             return
         }
         $layoutId = [int]$layoutId; $companyId = [int]$companyId
 
-        # 2. Existing Hudu asset: by HuduID, else by ITGlue ID field, else a single exact name match in the company/layout.
-        $huduAsset = $null
-        if ("$($UpdateAsset.HuduID)" -match '^\d+$' -and [int]$UpdateAsset.HuduID -gt 0) {
-            $huduAsset = Get-HuduAssets -Id ([int]$UpdateAsset.HuduID) | Select-Object -First 1
-        }
+        # 2. Not found by HuduID: by ITGlue ID field, else a single exact name match in the company/layout.
         if (-not $huduAsset) {
             $candidates = @(Get-HuduAssets -AssetLayoutId $layoutId -CompanyId $companyId)
             $huduAsset = $candidates | Where-Object { @($_.fields | Where-Object { (Get-HuduFieldKey $_.label) -eq 'itglue_id' -and "$($_.value)" -eq "$($itg.id)" }).Count -gt 0 } | Select-Object -First 1
