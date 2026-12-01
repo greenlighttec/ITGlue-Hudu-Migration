@@ -51,6 +51,42 @@ function Get-HuduLayoutFieldKeys {
     return $keys
 }
 
+function Get-HuduFieldTypesUnknownToModule {
+    # Field types present on a layout that the loaded HuduAPI's Set-HuduAssetLayout has no case for (it throws on those).
+    param([AllowNull()][array]$Fields)
+    $cmd = Get-Command -Name Set-HuduAssetLayout -ErrorAction SilentlyContinue
+    if (-not $cmd -or -not $cmd.ScriptBlock) { return @() }
+    $definition = $cmd.ScriptBlock.ToString().ToLowerInvariant()
+    @($Fields | Where-Object { $_ } | ForEach-Object { ("$($_.field_type)" -replace ' ', '').ToLowerInvariant() } |
+        Where-Object { $_ -and -not $definition.Contains("'$_'") } | Select-Object -Unique)
+}
+
+function Invoke-HuduLayoutFieldsDirectPut {
+    # PUT /api/v1/asset_layouts/{id} with the layout as returned by the API and the given field list, the same body
+    # Set-HuduAssetLayout builds, but without its field-type switch. Uses the key/URL already set in HuduAPI.
+    param(
+        [Parameter(Mandatory)]$Layout,
+        [Parameter(Mandatory)][array]$Fields
+    )
+    $boolKeys = @('show_in_list', 'required', 'expiration')
+    $sendFields = foreach ($f in $Fields) {
+        $copy = @{}
+        foreach ($k in @($f.Keys)) {
+            $v = $f[$k]
+            if ($k -in $boolKeys -and $v -is [string]) { $v = [System.Convert]::ToBoolean($v) }
+            $copy[$k] = $v
+        }
+        $copy
+    }
+    $body = [ordered]@{ asset_layout = ($Layout | Select-Object -Property * -ExcludeProperty fields) }
+    $body.asset_layout | Add-Member -NotePropertyName fields -NotePropertyValue @($sendFields) -Force
+    $json = $body | ConvertTo-Json -Depth 10
+
+    $apiKey = (New-Object PSCredential 'user', (Get-HuduApiKey)).GetNetworkCredential().Password
+    $uri = '{0}/api/v1/asset_layouts/{1}' -f (Get-HuduBaseURL).TrimEnd('/'), $Layout.id
+    $null = Invoke-RestMethod -Method Put -Uri $uri -Headers @{ 'x-api-key' = $apiKey } -ContentType 'application/json; charset=utf-8' -Body $json -ErrorAction Stop
+}
+
 function Sync-HuduLayoutFields {
     <#
     Appends any DesiredFields (hashtables with at least label + field_type) whose label is not already on the layout.
@@ -121,10 +157,18 @@ function Sync-HuduLayoutFields {
     $allFields = @(@($layout.fields) | ForEach-Object { ConvertTo-HuduLayoutFieldHashtable -Field $_ }) + @($toAdd)
     Write-Host "Adding $($toAdd.Count) missing field(s) to Hudu layout '$($layout.name)' ($LayoutId): $(($toAdd | ForEach-Object { $_.label }) -join ', ')" -ForegroundColor Yellow
 
+    $unsupportedTypes = @(Get-HuduFieldTypesUnknownToModule -Fields @($layout.fields))
     try {
-        $null = Set-HuduAssetLayout -id $layout.id -name $layout.name -icon $layout.icon -color $layout.color -icon_color $layout.icon_color `
-            -include_passwords $layout.include_passwords -include_photos $layout.include_photos `
-            -include_comments $layout.include_comments -include_files $layout.include_files -fields $allFields
+        if ($unsupportedTypes.Count -gt 0) {
+            # The loaded HuduAPI's Set-HuduAssetLayout throws on these existing field types (e.g. InstructionBlock/Divider
+            # in versions before they were added), so send the layout update directly instead.
+            Write-Host "Loaded HuduAPI does not know field type(s) $($unsupportedTypes -join ', ') on this layout; updating it with a direct API call." -ForegroundColor DarkYellow
+            Invoke-HuduLayoutFieldsDirectPut -Layout $layout -Fields $allFields
+        } else {
+            $null = Set-HuduAssetLayout -id $layout.id -name $layout.name -icon $layout.icon -color $layout.color -icon_color $layout.icon_color `
+                -include_passwords $layout.include_passwords -include_photos $layout.include_photos `
+                -include_comments $layout.include_comments -include_files $layout.include_files -fields $allFields
+        }
     } catch {
         $result.Error = $_.Exception.Message
     }
