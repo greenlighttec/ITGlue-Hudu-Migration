@@ -43,6 +43,51 @@ function ConvertTo-RepairTagValue {
     return ($links | ConvertTo-Json -Compress -AsArray | Out-String).Trim()
 }
 
+# IT Glue tag types that become Hudu relations later (Get-MissingRelations), and the Hudu type each one targets.
+function Get-QueuedRelationTypeMap {
+    @{
+        'Documents'          = 'Article'
+        'Passwords'          = 'AssetPassword'
+        'Organizations'      = 'Company'
+        'Checklists'         = 'Procedure'
+        'ChecklistTemplates' = 'Procedure'
+    }
+}
+
+function ConvertTo-QueuedTagRelations {
+    # Queue entries in the shape Get-MissingRelations reads: @{ hudu_from_id; relation_type; itg_to_id }
+    param([string]$SubType, [string[]]$Ids, $HuduAssetId)
+    $type = (Get-QueuedRelationTypeMap)[$SubType]
+    if (-not $type) { return }
+    foreach ($i in @($Ids | Where-Object { $_ })) { @{ hudu_from_id = $HuduAssetId; relation_type = $type; itg_to_id = $i } }
+}
+
+function Get-AssetTagRelationQueue {
+    <#
+    Rebuilds the queued tag relations ($RelationsToCreate) from flexible assets that have a Hudu ID, using each asset's
+    IT Glue tag traits and $AllFields. Makes no API calls. Assets without a Hudu ID are reported, not queued.
+    #>
+    param([Parameter(Mandatory)][array]$Assets)
+    $queue = [System.Collections.ArrayList]@()
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
+    $noHuduId = 0
+    foreach ($a in @($Assets | Where-Object { $_ })) {
+        if ("$($a.HuduID)" -notmatch '^\d+$' -or [int]$a.HuduID -le 0) { $noHuduId++; continue }
+        $typeId = "$($a.ITGObject.attributes.'flexible-asset-type-id')"
+        foreach ($trait in @($a.ITGObject.attributes.traits.PSObject.Properties)) {
+            $field = $AllFields | Where-Object { "$($_.IGLayoutID)" -eq $typeId -and $_.ITGParsedName -eq $trait.Name -and $_.FieldType -eq 'Tag' } | Select-Object -First 1
+            if (-not $field) { continue }
+            $ids = @($trait.Value.values | ForEach-Object { "$($_.id)" } | Where-Object { $_ })
+            foreach ($r in ConvertTo-QueuedTagRelations -SubType $field.FieldSubType -Ids $ids -HuduAssetId ([int]$a.HuduID)) {
+                if ($seen.Add("$($r.hudu_from_id)|$($r.relation_type)|$($r.itg_to_id)")) { $null = $queue.Add($r) }
+            }
+        }
+    }
+    if ($noHuduId -gt 0) { Write-Host "$noHuduId asset(s) have no Hudu ID; their tag relations were not queued." -ForegroundColor Yellow }
+    Write-Host "Rebuilt $($queue.Count) queued tag relation(s)." -ForegroundColor Green
+    return ,$queue
+}
+
 function Get-RepairAssetPayload {
     # Builds the full field payload for one IT Glue flexible asset (same rules as the main script's populate loop).
     param([Parameter(Mandatory)]$UpdateAsset, [Parameter(Mandatory)][int]$HuduAssetId)
@@ -92,11 +137,9 @@ function Get-RepairAssetPayload {
                     'Configurations'    { $v = ConvertTo-RepairTagValue ($MatchedConfigurations | Where-Object { "$($_.ITGID)" -in $ids }); if ($v) { $out.Fields[$key] = $v } }
                     'Locations'         { $v = ConvertTo-RepairTagValue ($MatchedLocations | Where-Object { "$($_.ITGID)" -in $ids }); if ($v) { $out.Fields[$key] = $v } }
                     'FlexibleAssetType' { $v = ConvertTo-RepairTagValue ($MatchedAssets | Where-Object { "$($_.ITGID)" -in $ids }); if ($v) { $out.Fields[$key] = $v } }
-                    'Documents'         { foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'Article'; itg_to_id = $i }) } }
-                    'Passwords'         { foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'AssetPassword'; itg_to_id = $i }) } }
-                    'Organizations'     { foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'Company'; itg_to_id = $i }) } }
-                    'Checklists'        { foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'Procedure'; itg_to_id = $i }) } }
-                    'ChecklistTemplates'{ foreach ($i in $ids) { $null = $out.Relations.Add(@{ hudu_from_id = $HuduAssetId; relation_type = 'Procedure'; itg_to_id = $i }) } }
+                    { $_ -in (Get-QueuedRelationTypeMap).Keys } {
+                        foreach ($r in ConvertTo-QueuedTagRelations -SubType $field.FieldSubType -Ids $ids -HuduAssetId $HuduAssetId) { $null = $out.Relations.Add($r) }
+                    }
                     'Domains'           { foreach ($w in @($MatchedWebsites | Where-Object { "$($_.ITGID)" -in $ids -and $_.HuduID })) { $null = $out.WebsiteIds.Add($w.HuduID) } }
                     default             { Write-Host "Tag type $($field.FieldSubType) on '$($field.FieldName)' is not supported; skipped." -ForegroundColor Yellow }
                 }
