@@ -1904,6 +1904,14 @@ if ($ResumeFound -eq $true -and (Test-Path "$MigrationLogs\Assets.json")) {
                     $CleanedAssetFields = @($CleanedAssetFields | Where-Object { (Get-HuduFieldKey "$(@($_.Keys)[0])") -notin $droppedKeys })
                     Write-Host "Dropping field(s) not present on layout for $($UpdateAsset.Name): $($droppedFields -join ', ')" -ForegroundColor Yellow
                 }
+                # List fields: add values the Hudu list is missing; Hudu rejects the whole update otherwise.
+                $listValueMap = [ordered]@{}
+                foreach ($cf in $CleanedAssetFields) { foreach ($k in @($cf.Keys)) { $listValueMap[$k] = $cf[$k] } }
+                $listSync = Sync-HuduListSelectValues -LayoutId ([int]$UpdateAsset.HuduObject.asset_layout_id) -Values $listValueMap
+                if ($listSync.Normalized.Count -gt 0) {
+                    $CleanedAssetFields = @(foreach ($k in @($listValueMap.Keys)) { @{ $k = $listValueMap[$k] } })
+                }
+                foreach ($f in $listSync.Failed) { Write-Host "List value could not be added for $($UpdateAsset.Name): $f" -ForegroundColor Red }
                 try {
                     $UpdatedHuduAsset = (Set-HuduAsset -asset_id $UpdateAsset.HuduID -name $UpdateAsset.name -company_id $($UpdateAsset.HuduObject.company_id) -asset_layout_id $UpdateAsset.HuduObject.asset_layout_id -fields $CleanedAssetFields -ErrorAction Stop).asset
                 } catch {

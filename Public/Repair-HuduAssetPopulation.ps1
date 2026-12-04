@@ -211,6 +211,9 @@ function Repair-HuduAssetPopulation {
             if ($noSpec.Count) { Write-Host "Missing with no definition (would be dropped): $($noSpec -join ', ')" -ForegroundColor Red }
             Write-Host "Payload:"; $payload.Fields.GetEnumerator() | ForEach-Object { Write-Host ("  {0} = {1}" -f $_.Key, $(if ("$($_.Value)".Length -gt 80) { "$($_.Value)".Substring(0, 80) + '...' } else { $_.Value })) }
             if ($payload.Unmapped.Count) { Write-Host "IT Glue traits with no field mapping: $($payload.Unmapped -join ', ')" -ForegroundColor Yellow }
+            $listCheck = Sync-HuduListSelectValues -LayoutId $layoutId -Values $payload.Fields -WhatIf
+            foreach ($a in $listCheck.Added) { Write-Host "  list value to add -> $a" -ForegroundColor Yellow }
+            foreach ($f in $listCheck.Failed) { Write-Host "  list problem -> $f" -ForegroundColor Red }
             return [pscustomobject]@{ LayoutId = $layoutId; CompanyId = $companyId; HuduAssetId = $huduAsset.id; Create = $toCreate; NoDefinition = $noSpec; Payload = $payload }
         }
 
@@ -218,6 +221,9 @@ function Repair-HuduAssetPopulation {
             $sync = Sync-HuduLayoutFields -LayoutId $layoutId -DesiredFields $toCreate
             if ($sync.Failed.Count) { Write-Host "Field creation failed: $($sync.Failed -join ', ') $($sync.Error)" -ForegroundColor Red }
         }
+        # List fields: add values the list is missing (Hudu rejects the whole update otherwise).
+        $listSync = Sync-HuduListSelectValues -LayoutId $layoutId -Values $payload.Fields
+        foreach ($f in $listSync.Failed) { Write-Host "List value could not be added: $f" -ForegroundColor Red }
         $liveKeys = Get-HuduLayoutFieldKeys -LayoutId $layoutId -Refresh
         $fields = @(foreach ($e in $payload.Fields.GetEnumerator()) {
             $label = ($e.Key -replace '_', ' ').Trim()
