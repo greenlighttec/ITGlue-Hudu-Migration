@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pester:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse check, PSScriptAnalyzer, Pester
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module Pester -RequiredVersion 5.6.1 -Scope CurrentUser -Force -SkipPublisherCheck
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.23.0 -Scope CurrentUser -Force
+          $files = @(Get-ChildItem -Recurse -Filter *.ps1 Migration, tests) + (Get-Item ITGlue-Hudu-Migration.ps1, Public/Sync-HuduLayoutFields.ps1, Public/Repair-HuduAssetPopulation.ps1)
+          $parseErrors = foreach ($f in $files) { $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$e); $e | ForEach-Object { "$($f.Name):$($_.Extent.StartLineNumber) $($_.Message)" } }
+          if ($parseErrors) { $parseErrors; throw 'Parse errors' }
+          $findings = $files | ForEach-Object { Invoke-ScriptAnalyzer -Path $_.FullName -Severity Error }
+          if ($findings) { $findings | Format-Table -AutoSize | Out-String | Write-Host; throw 'PSScriptAnalyzer errors' }
+          $c = New-PesterConfiguration
+          $c.Run.Path = @(Get-ChildItem tests -Filter 'Migration.*.Tests.ps1').FullName
+          $c.Run.Exit = $true
+          $c.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $c

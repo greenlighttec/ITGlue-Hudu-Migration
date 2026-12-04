@@ -1,6 +1,6 @@
 # ITGlue → Hudu Migration: Stage Split, ID Matching, and Incremental Runs
 
-Status: proposal · Branch: `claude/busy-pascal-wmooa9` · Base: fork `main` (`afdb3da`, June 2026)
+Status: implemented on `claude/busy-pascal-wmooa9` (see docs/ARCHITECTURE.md) except Incremental mode · Base: fork `main` (`afdb3da`, June 2026)
 
 ## 1. Goals
 

@@ -171,6 +171,52 @@ function Get-RepairAssetPayload {
     return $out
 }
 
+function Invoke-HuduAssetWrite {
+    <#
+    Shared write step (repair and the Assets stage): adds missing layout fields that have a definition, adds missing
+    list values, drops fields still not on the layout, then updates (HuduAsset given) or creates the asset.
+    Returns [pscustomobject]@{ Asset; Error; Dropped }.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][int]$LayoutId,
+        [Parameter(Mandatory)][int]$CompanyId,
+        $HuduAsset,
+        [Parameter(Mandatory)]$Payload,
+        [array]$FieldSpecs = @()
+    )
+    $FieldSpecs = @($FieldSpecs | Where-Object { $_ })   # @($null) has one element; never pass that on
+    if ($FieldSpecs.Count -gt 0) {
+        $sync = Sync-HuduLayoutFields -LayoutId $LayoutId -DesiredFields $FieldSpecs
+        if ($sync.Failed.Count) { Write-Host "Field creation failed: $($sync.Failed -join ', ') $($sync.Error)" -ForegroundColor Red }
+    }
+    $listSync = Sync-HuduListSelectValues -LayoutId $LayoutId -Values $Payload.Fields
+    foreach ($f in $listSync.Failed) { Write-Host "List value could not be added: $f" -ForegroundColor Red }
+    $liveKeys = Get-HuduLayoutFieldKeys -LayoutId $LayoutId -Refresh
+    $dropped = [System.Collections.ArrayList]@()
+    $fields = @(foreach ($e in $Payload.Fields.GetEnumerator()) {
+        $label = ($e.Key -replace '_', ' ').Trim()
+        if ($liveKeys.Contains((Get-HuduFieldKey $label))) { @{ $label = $e.Value } } else { $null = $dropped.Add($label); Write-Host "Dropping '$label' (not on layout)" -ForegroundColor Yellow }
+    })
+    $asset = $null; $err = $null
+    try {
+        if ($HuduAsset) { $asset = (Set-HuduAsset -asset_id $HuduAsset.id -name $Name -company_id $CompanyId -asset_layout_id $LayoutId -fields $fields -ErrorAction Stop).asset }
+        else { $asset = (New-HuduAsset -name $Name -company_id $CompanyId -asset_layout_id $LayoutId -fields $fields -ErrorAction Stop).asset }
+    } catch { $err = $_.Exception.Message }
+    if (-not $asset -and -not $err) { $err = 'Hudu returned no asset (see the HuduAPI error log)' }
+    return [pscustomobject]@{ Asset = $asset; Error = $err; Dropped = @($dropped) }
+}
+
+function Get-AssetFieldSpecsToCreate {
+    # Payload fields missing on the layout that have a type definition in $AllFields (or are ITGlue meta fields).
+    param([Parameter(Mandatory)][int]$LayoutId, [Parameter(Mandatory)]$Payload, [Parameter(Mandatory)][string]$ITGTypeId)
+    $liveKeys = Get-HuduLayoutFieldKeys -LayoutId $LayoutId -Refresh
+    $specsByKey = @{}
+    foreach ($s in Get-MigrationLayoutFieldSpecs -ITGLayoutId $ITGTypeId -AllFields $AllFields) { $specsByKey[(Get-HuduFieldKey $s.label)] = $s }
+    $missing = @($Payload.Fields.Keys | ForEach-Object { ($_ -replace '_', ' ').Trim() } | Where-Object { -not $liveKeys.Contains((Get-HuduFieldKey $_)) })
+    return @($missing | ForEach-Object { $specsByKey[(Get-HuduFieldKey $_)] } | Where-Object { $_ })
+}
+
 function Repair-HuduAssetPopulation {
     [CmdletBinding()]
     param(
@@ -260,28 +306,9 @@ function Repair-HuduAssetPopulation {
             return [pscustomobject]@{ LayoutId = $layoutId; CompanyId = $companyId; HuduAssetId = $huduAsset.id; Create = $toCreate; NoDefinition = $noSpec; Payload = $payload }
         }
 
-        if ($toCreate.Count -gt 0) {
-            $sync = Sync-HuduLayoutFields -LayoutId $layoutId -DesiredFields $toCreate
-            if ($sync.Failed.Count) { Write-Host "Field creation failed: $($sync.Failed -join ', ') $($sync.Error)" -ForegroundColor Red }
-        }
-        # List fields: add values the list is missing (Hudu rejects the whole update otherwise).
-        $listSync = Sync-HuduListSelectValues -LayoutId $layoutId -Values $payload.Fields
-        foreach ($f in $listSync.Failed) { Write-Host "List value could not be added: $f" -ForegroundColor Red }
-        $liveKeys = Get-HuduLayoutFieldKeys -LayoutId $layoutId -Refresh
-        $fields = @(foreach ($e in $payload.Fields.GetEnumerator()) {
-            $label = ($e.Key -replace '_', ' ').Trim()
-            if ($liveKeys.Contains((Get-HuduFieldKey $label))) { @{ $label = $e.Value } } else { Write-Host "Dropping '$label' (not on layout)" -ForegroundColor Yellow }
-        })
-
-        # 5. Write.
-        $result = $null; $err = $null
-        try {
-            if ($huduAsset) {
-                $result = (Set-HuduAsset -asset_id $huduAsset.id -name $name -company_id $companyId -asset_layout_id $layoutId -fields $fields -ErrorAction Stop).asset
-            } else {
-                $result = (New-HuduAsset -name $name -company_id $companyId -asset_layout_id $layoutId -fields $fields -ErrorAction Stop).asset
-            }
-        } catch { $err = $_.Exception.Message }
+        # 4-5. Create missing fields and list values, then write.
+        $write = Invoke-HuduAssetWrite -Name $name -LayoutId $layoutId -CompanyId $companyId -HuduAsset $huduAsset -Payload $payload -FieldSpecs $toCreate
+        $result = $write.Asset; $err = $write.Error
         if (-not $result) {
             Write-Host "Write failed for '$name': $($err ?? 'Hudu returned no asset (see the HuduAPI error log)')" -ForegroundColor Red
             $UpdateAsset.Imported = 'Update-Failed'

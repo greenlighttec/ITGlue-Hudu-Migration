@@ -1,0 +1,61 @@
+# Security controls for the IT Glue -> Hudu migration tool (a PowerShell client run by an operator).
+# Rendered into docs/SECURITY.md by tools/New-SecurityDoc.ps1. States alignment, not certification.
+# The database / RLS / auth / storage controls in the operator's general policy do not apply: this tool has no
+# server, database or end users; it calls the IT Glue and Hudu APIs with the operator's API keys.
+controls:
+  - id: SC-01
+    name: Secrets encrypted at rest
+    protects: Hudu API key, IT Glue API key, webhook signing secret
+    implementation: Stored with ConvertFrom-SecureString (DPAPI on Windows, bound to the user and machine); prompts use Read-Host -AsSecureString.
+    layer: Migration/Migration.Settings.ps1 (Read-SettingFromUser, ConvertTo-StoredSecret)
+    test: tests/Migration.Settings.Tests.ps1 "publishes the legacy session variables and decrypts keys" (stored value differs from plaintext)
+    alignment: { asvs: "V6.4.1", api_top10: "", nist_csf: "PR.DS-01", cis_v8: "3.11", soc2: "CC6.1", iso27001: "A.8.24" }
+  - id: SC-02
+    name: No secrets in output
+    protects: API keys, webhook secret, OTP secrets
+    implementation: Setup summary masks secrets; webhook body carries counts only; invalid-OTP warning no longer prints the value.
+    layer: Migration.Settings.ps1, Migration.Webhook.ps1, Migration/Stages/Passwords.ps1
+    test: tests/Migration.Webhook.Tests.ps1 "posts a signed phase_completed payload with counts and no secrets"
+    alignment: { asvs: "V7.1.1", api_top10: "API3:2023", nist_csf: "PR.DS-01", cis_v8: "3.3", soc2: "CC6.1", iso27001: "A.8.15" }
+  - id: SC-03
+    name: Signed outbound status webhooks
+    protects: Integrity and authenticity of status messages; replay
+    implementation: HMAC-SHA256 over "<unix timestamp>.<body>" in X-Migration-Signature with X-Migration-Timestamp; unsigned delivery refused.
+    layer: Migration/Migration.Webhook.ps1 (Get-MigrationWebhookSignature, Send-MigrationStatus)
+    test: tests/Migration.Webhook.Tests.ps1 (reference HMAC computed with openssl; refuses missing secret)
+    alignment: { asvs: "V13.1.5", api_top10: "API10:2023", nist_csf: "PR.DS-02", cis_v8: "3.10", soc2: "CC6.7", iso27001: "A.8.20" }
+  - id: SC-04
+    name: HTTPS-only webhook destination, no redirects
+    protects: Status data in transit
+    implementation: URL must be absolute https://; Invoke-WebRequest -MaximumRedirection 0.
+    layer: Migration/Migration.Webhook.ps1 (Test-MigrationWebhookUrl)
+    test: tests/Migration.Webhook.Tests.ps1 "refuses http:// URLs and unsigned delivery"
+    alignment: { asvs: "V9.1.1", api_top10: "API7:2023", nist_csf: "PR.DS-02", cis_v8: "3.10", soc2: "CC6.7", iso27001: "A.8.20" }
+  - id: SC-05
+    name: Least-surprise writes to existing Hudu data
+    protects: Integrity of pre-existing Hudu layouts and assets
+    implementation: Existing layouts only get fields appended (never removed or retyped); collisions stop the run unless LayoutCollisionPolicy=Merge; updates re-send existing field values; ambiguous name matches are not written.
+    layer: Public/Sync-HuduLayoutFields.ps1, Migration/Migration.Engine.ps1
+    test: tests/Migration.Engine.Tests.ps1 (ambiguous match, collision stop, backfill)
+    alignment: { asvs: "V4.1.3", api_top10: "API6:2023", nist_csf: "PR.DS-02", cis_v8: "3.3", soc2: "CC8.1", iso27001: "A.8.32" }
+  - id: SC-06
+    name: API key scope check before changes
+    protects: Partial migrations from under-scoped keys
+    implementation: Test-HuduAPIKeyScope / Test-ITGlueAPIKeyPasswordScope must pass before any stage runs.
+    layer: ITGlue-Hudu-Migration.ps1, Public/PreFlightTests.ps1
+    test: manual (requires live API)
+    alignment: { asvs: "V1.4.1", api_top10: "API5:2023", nist_csf: "PR.AA-05", cis_v8: "6.8", soc2: "CC6.3", iso27001: "A.5.15" }
+  - id: SC-07
+    name: Dependencies from a verified source, current versions
+    protects: Supply chain of the HuduAPI module
+    implementation: HuduAPI installed/updated from PSGallery (latest stable, minimum 4.1.2) by default; fork only when selected.
+    layer: Public/Init-OptionsAndLogs.ps1 (Set-ExternalModulesInitialized)
+    test: manual
+    alignment: { asvs: "V14.2.1", api_top10: "", nist_csf: "ID.RA-01", cis_v8: "16.4", soc2: "CC7.1", iso27001: "A.8.8" }
+  - id: SC-08
+    name: Automated tests and static analysis in CI
+    protects: Regressions in matching, state and signing logic
+    implementation: Pester suite and PSScriptAnalyzer (errors fail) on every push and pull request.
+    layer: .github/workflows/tests.yml
+    test: the workflow itself
+    alignment: { asvs: "V1.1.1", api_top10: "", nist_csf: "PR.PS-06", cis_v8: "16.12", soc2: "CC8.1", iso27001: "A.8.29" }
