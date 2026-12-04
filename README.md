@@ -1,3 +1,21 @@
+## Quick start (rewritten runtime)
+
+```powershell
+. .\ITGlue-Hudu-Migration.ps1
+```
+
+The first run walks you through setup (connections, export folder, what to migrate, naming, scope, optional signed status webhook) and saves it. Every run after that goes through the enabled stages in order and skips stages already completed, so re-running after a failure resumes where it stopped.
+
+```powershell
+. .\ITGlue-Hudu-Migration.ps1 -Stages Assets -Mode Repair         # retry only failed assets
+. .\ITGlue-Hudu-Migration.ps1 -Stages Passwords -ITGIds 123,456   # specific IT Glue items
+. .\ITGlue-Hudu-Migration.ps1 -Stages Contacts -CompanyITGIds 42  # one company
+. .\ITGlue-Hudu-Migration.ps1 -Setup                              # change settings
+. .\ITGlue-Hudu-Migration.ps1 -ListStages                         # what runs, and the setting that enables it
+```
+
+See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) (every setting), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (stages, state files, matching, webhook format and signature) and [docs/SECURITY.md](docs/SECURITY.md).
+
 > [!CAUTION]
 > **Please Read this entire document before you begin**
 

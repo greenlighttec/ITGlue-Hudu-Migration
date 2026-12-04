@@ -96,7 +96,9 @@ function Sync-HuduLayoutFields {
     #>
     param(
         [Parameter(Mandatory)][int]$LayoutId,
-        [Parameter(Mandatory)][AllowEmptyCollection()][array]$DesiredFields
+        [Parameter(Mandatory)][AllowEmptyCollection()][array]$DesiredFields,
+        # Keep the requested "required" flag (layouts created in this run have no existing assets to violate it).
+        [switch]$KeepRequired
     )
 
     $result = [pscustomobject]@{ LayoutId = $LayoutId; Added = @(); Failed = @(); TypeMismatches = @(); Error = $null }
@@ -136,7 +138,7 @@ function Sync-HuduLayoutFields {
 
         $new = $desired.Clone()
         $new.Remove('id')
-        $new['required'] = $false
+        if (-not $KeepRequired) { $new['required'] = $false }
         $requested = if ($null -ne $new.position -and "$($new.position)" -match '^\d+$') { [int]$new.position } else { $null }
         if ($null -eq $requested -or $usedPositions.Contains($requested)) {
             $maxPosition++
