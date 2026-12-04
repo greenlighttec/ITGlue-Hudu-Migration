@@ -238,3 +238,58 @@ function Confirm-HuduAssetFieldsOnLayout {
     $keys = Get-HuduLayoutFieldKeys -LayoutId $HuduLayoutId
     return @($FieldNames | Where-Object { -not $keys.Contains((Get-HuduFieldKey $_)) })
 }
+
+function Get-HuduListObject {
+    # Get-HuduLists -Id returns the raw API response; depending on version it is the list or { list = ... }.
+    param([Parameter(Mandatory)][int]$ListId)
+    $resp = Get-HuduLists -Id $ListId
+    if ($null -eq $resp) { return $null }
+    if ($resp.PSObject.Properties['list']) { return $resp.list }
+    return $resp
+}
+
+function Sync-HuduListSelectValues {
+    <#
+    For every ListSelect field on the layout that the payload writes to: values already in the list (ignoring case and
+    surrounding spaces) are rewritten to the list's own spelling; values missing from the list are added to it.
+    Existing list items are never changed or removed. $Values maps field label/key -> value and is updated in place.
+    Returns [pscustomobject]@{ Added = @(); Failed = @(); Normalized = @() }   (each entry: "Label: value")
+    With -WhatIf nothing is written; Added lists what would be added.
+    #>
+    param(
+        [Parameter(Mandatory)][int]$LayoutId,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Values,
+        [switch]$WhatIf
+    )
+    $result = [pscustomobject]@{ Added = @(); Failed = @(); Normalized = @() }
+    $layout = Get-HuduAssetLayouts -layoutid $LayoutId
+    $listFields = @($layout.fields | Where-Object { "$($_.field_type)" -ieq 'ListSelect' -and $_.list_id })
+    if ($listFields.Count -eq 0) { return $result }
+
+    $keyToValueKey = @{}
+    foreach ($k in @($Values.Keys)) { $keyToValueKey[(Get-HuduFieldKey ($k -replace '_', ' '))] = $k }
+
+    foreach ($lf in $listFields) {
+        $valueKey = $keyToValueKey[(Get-HuduFieldKey $lf.label)]
+        if (-not $valueKey) { continue }
+        $value = "$($Values[$valueKey])".Trim()
+        if ([string]::IsNullOrWhiteSpace($value)) { continue }
+
+        $list = Get-HuduListObject -ListId ([int]$lf.list_id)
+        if (-not $list) { $result.Failed += "$($lf.label): list $($lf.list_id) not found"; continue }
+        $existing = @($list.list_items | Where-Object { $_ } | ForEach-Object { "$($_.name)" })
+        $match = $existing | Where-Object { $_.Trim() -ieq $value } | Select-Object -First 1
+        if ($match) {
+            if ($match -cne "$($Values[$valueKey])") { $Values[$valueKey] = $match; $result.Normalized += "$($lf.label): $value -> $match" }
+            continue
+        }
+
+        if ($WhatIf) { $result.Added += "$($lf.label): $value"; continue }
+        Write-Host "Adding '$value' to list '$($list.name)' ($($lf.list_id)) for field '$($lf.label)'" -ForegroundColor Yellow
+        try { $null = Set-HuduList -Id ([int]$lf.list_id) -Name $list.name -ListItems @(@{ name = $value }) } catch { }
+        $after = Get-HuduListObject -ListId ([int]$lf.list_id)
+        if (@($after.list_items | Where-Object { "$($_.name)".Trim() -ieq $value }).Count -gt 0) { $result.Added += "$($lf.label): $value" }
+        else { $result.Failed += "$($lf.label): $value" }
+    }
+    return $result
+}
