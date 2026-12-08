@@ -157,3 +157,66 @@ Describe 'Company lookup' {
         (Get-MigrationScopeIds -Context $ctx) | Should -Be @('100', '200')
     }
 }
+
+Describe 'Menu run options' {
+    BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'Migration/Migration.Menu.ps1') }
+    It 'resets mode and filters between runs' {
+        $ctx = New-MigrationContext -LogsPath (Join-Path $TestDrive 'menu')
+        Set-MigrationRunOptions -Mode Repair -ITGIds @('5') -CompanyITGIds @('100')
+        $ctx.Mode | Should -Be 'Repair'
+        $ctx.Filter.CompanyITGIds | Should -Be @('100')
+        Set-MigrationRunOptions -Mode Full
+        $ctx.Mode | Should -Be 'Full'
+        $ctx.Filter.ITGIds.Count | Should -Be 0
+        $ctx.Filter.CompanyITGIds.Count | Should -Be 0
+    }
+    It 'counts failed items per stage from the saved state' {
+        $null = New-MigrationContext -LogsPath (Join-Path $TestDrive 'menu2')
+        Remove-Variable -Name MatchedAssets -Scope Global -ErrorAction SilentlyContinue
+        Save-MigrationState -Name Assets -Value @([pscustomobject]@{ ITGID = '1'; Imported = 'Update-Failed' }, [pscustomobject]@{ ITGID = '2'; Imported = 'Created-By-Script' }, [pscustomobject]@{ ITGID = '3'; Imported = 'Create-Failed' })
+        Get-StageFailureCount -Stage ([pscustomobject]@{ Produces = @('Assets', 'AssetPasswords') }) | Should -Be 2
+    }
+}
+
+Describe 'Menu flow' {
+    BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'Migration/Migration.Menu.ps1') }
+    BeforeEach {
+        $global:MigrationStageRegistry = [System.Collections.ArrayList]@()
+        foreach ($e in $global:MigrationStateMap.Values) { Remove-Variable -Name $e.Variable -Scope Global -ErrorAction SilentlyContinue }
+        $script:ctx = New-MigrationContext -LogsPath (Join-Path $TestDrive ([guid]::NewGuid().Guid))
+        Save-MigrationState -Name Companies -Value @([pscustomobject]@{ ITGID = '100'; CompanyName = 'Acme Corp' }, [pscustomobject]@{ ITGID = '200'; CompanyName = 'Beta' })
+        Register-MigrationStage -Number 10 -Name Companies -Function 'Invoke-StageNoop' -Produces @('Companies')
+        Register-MigrationStage -Number 20 -Name Contacts -Function 'Invoke-StageNoop' -Produces @('Contacts')
+        Mock Send-MigrationStatus { }
+        $script:runs = [System.Collections.ArrayList]@()
+        Mock Invoke-Migration { $null = $script:runs.Add([pscustomobject]@{ Stages = $Stages; Mode = $script:ctx.Mode; Companies = @($script:ctx.Filter.CompanyITGIds) }); 'completed' }
+    }
+
+    It 'runs chosen stages for a company picked by name, then exits' {
+        $script:answers = [System.Collections.Queue]::new([object[]]@('2', '2', 'n', 'y', 'acme', '', '0'))
+        Mock Read-Host { $script:answers.Dequeue() }
+        $script:after = 0
+        Show-MigrationMenu -BeforeRun { $true } -AfterRun { param($s) $script:after++ } -OnSettingsChanged { }
+        $script:runs.Count | Should -Be 1
+        $script:runs[0].Stages | Should -Be @('Contacts')
+        $script:runs[0].Mode | Should -Be 'Full'
+        $script:runs[0].Companies | Should -Be @('100')
+        $script:after | Should -Be 1
+    }
+
+    It 'start/continue runs everything in Full mode without a filter' {
+        $script:answers = [System.Collections.Queue]::new([object[]]@('1', '0'))
+        Mock Read-Host { $script:answers.Dequeue() }
+        $script:ctx.Filter.CompanyITGIds = @('999')
+        Show-MigrationMenu -BeforeRun { $true } -AfterRun { param($s) } -OnSettingsChanged { }
+        $script:runs[0].Stages | Should -BeNullOrEmpty
+        $script:runs[0].Companies.Count | Should -Be 0
+    }
+
+    It 'does not run when pre-flight says no, and survives an error' {
+        $script:answers = [System.Collections.Queue]::new([object[]]@('1', '4', '0'))
+        Mock Read-Host { $script:answers.Dequeue() }
+        Show-MigrationMenu -BeforeRun { $false } -AfterRun { param($s) } -OnSettingsChanged { throw 'Setup cancelled; nothing was saved.' }
+        $script:runs.Count | Should -Be 0
+    }
+}

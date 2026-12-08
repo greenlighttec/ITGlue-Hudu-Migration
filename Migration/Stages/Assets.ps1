@@ -68,7 +68,7 @@ function Invoke-StageAssets {
             if (-not $new -or -not $new.id) {
                 Add-StageCount $Result Failed
                 $null = $failures.Add([pscustomobject]@{ Stage = 'Create'; Name = $itg.attributes.name; ITGID = $itg.id; HuduID = $null; HuduLayoutID = $layoutId; CompanyID = $companyId; Error = ($err ?? 'Hudu returned no asset'); ITG_URL = $itg.attributes.'resource-url' })
-                Add-MigrationManualAction -Type 'Asset - create failed' -Name $itg.attributes.name -Company $itg.attributes.'organization-name' -Notes ($err ?? 'Hudu returned no asset') -Action 'Re-run Assets with -Mode Repair' -ITGUrl $itg.attributes.'resource-url' -Result $Result
+                Add-MigrationManualAction -Type 'Asset - create failed' -Name $itg.attributes.name -Company $itg.attributes.'organization-name' -Notes ($err ?? 'Hudu returned no asset') -Action 'Use menu option 3 (Fix failed items)' -ITGUrl $itg.attributes.'resource-url' -Result $Result
                 $null = $records.Add((New-MigrationRecord -ITGObject $itg -Asset $null -Imported 'Create-Failed' -MatchedBy 'None')); continue
             }
             Add-HuduAssetToIndex -Index $index -Asset $new -ITGId "$($itg.id)"
@@ -106,7 +106,7 @@ function Invoke-StageAssets {
             $rec.Imported = 'Update-Failed'
             Add-StageCount $Result Failed
             $null = $failures.Add([pscustomobject]@{ Stage = 'Update'; Name = $rec.Name; ITGID = $rec.ITGID; HuduID = $rec.HuduID; HuduLayoutID = $layoutId; CompanyID = $companyId; Error = $write.Error; ITG_URL = $itg.attributes.'resource-url' })
-            Add-MigrationManualAction -Type 'Asset - population failed' -Name $rec.Name -Company $itg.attributes.'organization-name' -HuduID $rec.HuduID -Notes $write.Error -Action 'Fix the cause and re-run Assets with -Mode Repair' -HuduUrl $asset.url -ITGUrl $itg.attributes.'resource-url' -Result $Result
+            Add-MigrationManualAction -Type 'Asset - population failed' -Name $rec.Name -Company $itg.attributes.'organization-name' -HuduID $rec.HuduID -Notes $write.Error -Action 'Fix the cause and use menu option 3 (Fix failed items)' -HuduUrl $asset.url -ITGUrl $itg.attributes.'resource-url' -Result $Result
         }
         if ($n % 25 -eq 0) { Write-Host "  populated $n / $($toPopulate.Count)" -ForegroundColor DarkGray }
     }

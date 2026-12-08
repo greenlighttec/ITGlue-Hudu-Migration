@@ -93,7 +93,7 @@ function Invoke-StageLayouts {
     $collisions = @($work | Where-Object { $_.Existing -and $_.Assets.Count -gt 0 -and "$($previousById["$($_.Type.id)"].Imported)" -ne 'Created-By-Script' -and -not (Get-HuduIdFromRecord $previousById["$($_.Type.id)"]) })
     if ($collisions.Count -gt 0 -and "$($Context.Settings['LayoutCollisionPolicy'])" -ne 'Merge') {
         $list = ($collisions | ForEach-Object { "'$($_.Target)' (Hudu layout $($_.Existing.id))" }) -join ', '
-        throw "These target layouts already exist in Hudu: $list. Rename them, change the layout prefix, or set LayoutCollisionPolicy to Merge (adds missing fields, never removes) with -Setup."
+        throw "These target layouts already exist in Hudu: $list. Rename them, change the layout prefix, or choose Merge (adds missing fields, never removes) in the menu: Change settings > Naming."
     }
 
     $records = [System.Collections.ArrayList]@()
@@ -116,7 +116,7 @@ function Invoke-StageLayouts {
             $newId = $created.asset_layout.id
             if (-not $newId) {
                 $record.Imported = 'Create-Failed'; Add-StageCount $Result Failed
-                Add-MigrationManualAction -Type 'Layout - create failed' -Name $w.Target -Notes 'Hudu returned no layout' -Action 'Re-run Layouts' -Result $Result
+                Add-MigrationManualAction -Type 'Layout - create failed' -Name $w.Target -Notes 'Hudu returned no layout' -Action 'Run Layouts again (menu option 2)' -Result $Result
                 $null = $records.Add($record); continue
             }
             $layout = Get-HuduAssetLayouts -layoutid $newId

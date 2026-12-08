@@ -4,6 +4,8 @@
 
 | File | Responsibility |
 |---|---|
+| `Migration/Migration.Menu.ps1` | the menu and status table |
+| `Migration/Migration.Session.ps1` | start-up (settings, modules, context), pre-flight checks, run summary |
 | `Migration/Migration.Core.ps1` | run context, state (memory → JSON log), manual actions, stage registry and runner, run manifest, resume |
 | `Migration/Migration.Webhook.ps1` | signed status webhooks |
 | `Migration/Migration.Settings.ps1` | settings schema, load order, guided setup, export checks, publishing settings to the session |
@@ -14,16 +16,13 @@
 ## Running
 
 ```powershell
-. .\ITGlue-Hudu-Migration.ps1                                   # guided: setup on first run, then every enabled stage in order, resuming automatically
-. .\ITGlue-Hudu-Migration.ps1 -Setup                            # re-run guided setup
-. .\ITGlue-Hudu-Migration.ps1 -Stages Assets -Mode Repair       # retry failed items of one stage
-. .\ITGlue-Hudu-Migration.ps1 -Stages Passwords -ITGIds 123,456 # only these IT Glue items
-. .\ITGlue-Hudu-Migration.ps1 -Stages Contacts,Assets -CompanyITGIds 2539273
-. .\ITGlue-Hudu-Migration.ps1 -LoadOnly                         # load functions, settings and state; run nothing
-Invoke-MigrationStage -Name Assets -Mode Repair                 # after -LoadOnly
+. .\ITGlue-Hudu-Migration.ps1              # guided setup the first time, then the menu
+. .\ITGlue-Hudu-Migration.ps1 -Unattended  # scheduled runs only: no menu, no prompts, runs every enabled stage not yet completed
 ```
 
-`-Stages` runs exactly the listed stages (even if completed before). Without it, every enabled stage runs in order and stages already completed in this migration are skipped.
+The menu (`Migration/Migration.Menu.ps1`) is the only interactive surface: start / continue, run specific stages (with Full or Repair mode and an optional company / IT Glue item filter), fix failed items, change settings by section, open the manual actions report. Each choice resets the run's mode and filter (`Set-MigrationRunOptions`) and goes through `Invoke-Migration`, so webhooks, the run manifest and the summary behave the same for every path. After exiting the menu, the functions stay loaded; `Invoke-MigrationStage -Name <Stage>` can still be called directly when troubleshooting.
+
+`Migration/Migration.Session.ps1` holds the shared start-up (`Initialize-MigrationSession`: settings, export check, API modules, run context), pre-flight checks run once per session before the first run (`Invoke-MigrationPreflight`: API key scopes, disk space, backup confirmation on the first migration, IT Glue JWT when checklists or password folders are on) and the run summary.
 
 ## Modes
 
@@ -42,7 +41,7 @@ Register-MigrationStage -Number 30 -Name <Name> -Function Invoke-Stage<Name> -Re
 
 - Inputs: `Get-MigrationState -Name <State>` returns the in-memory value, else loads the JSON log, else (with `-Required`) throws a message naming the stage to run first.
 - Outputs: `Save-MigrationState -Name <State> -Value $list` always writes the log (an empty array when there is nothing) and refreshes the session variable that the helper scripts read.
-- Filtered runs (`-ITGIds`, `-CompanyITGIds`) change only the matching entries; the rest of the saved list is kept.
+- Filtered runs (menu option 2 limited to some companies or IT Glue item IDs) change only the matching entries; the rest of the saved list is kept.
 - Counters: `$Result.Created/Updated/Matched/Skipped/Failed` (`New-StageResult`, `Add-StageCount`).
 - Manual actions: `Add-MigrationManualAction` appends to the session list, which is loaded from `ManualActions.json` before the first stage, so no stage overwrites another's entries.
 
@@ -111,35 +110,32 @@ Headers:
 
 Receivers verify by recomputing the HMAC over the timestamp, a dot and the raw body, comparing in constant time, and rejecting timestamps older than 5 minutes. The body never contains API keys, passwords or item contents.
 
-## Settings load order
+## Settings
 
-1. Script parameters.
-2. Variables already set in the session (settings-file dot-sourcing, the GUI frontend).
-3. The settings file (`-SettingsPath`, else the default `%APPDATA%\HuduMigration\settings.json`).
-4. Guided setup (first run, `-Setup`, or a missing required value).
+One source: the settings file (`%APPDATA%\HuduMigration\settings.json`), written by the guided setup. Setup runs on the first start, whenever a required setting is missing or can't be decrypted, and from the menu (by section, or everything including advanced options). The settings schema in `Migration/Migration.Settings.ps1` drives the prompts, validation, defaults and `docs/CONFIGURATION.md`. Choices made during a run (company scope, merged organization types) are written back to the same file. The GUI frontend can still hand over a settings object (`$environmentSettings`) before starting the script.
 
-Secrets (API keys, webhook secret) are stored with `ConvertFrom-SecureString` and never printed or logged.
+Secrets (API keys, webhook secret) are stored with `ConvertFrom-SecureString` and never printed or logged. The IT Glue JWT is asked for at run time and not stored (it expires within hours).
 
 ## Stages
 
-`. .\ITGlue-Hudu-Migration.ps1 -ListStages` prints the current list. In order:
+In order (the menu's status table lists them the same way):
 
 | # | Stage | Enabled by | Notes |
 |---|---|---|---|
-| 10 | Companies | always | matches by (de-duplicated) name; creates when `ImportCompanies` |
-| 15 | JWTPreload | IT Glue JWT present + folders/checklists | continues on failure |
-| 20 | Locations | always | engine; creates when `ImportLocations` |
-| 30 | Websites | always | URL + company; creates when `ImportDomains` |
-| 40 | Configurations | always | engine; one layout or one per type (`SplitConfigurations`) |
+| 10 | Companies | always | matches by (de-duplicated) name; creates when "Companies" is on |
+| 15 | JWTPreload | IT Glue JWT given + checklists or password folders on | continues on failure |
+| 20 | Locations | always | engine; creates when "Locations" is on |
+| 30 | Websites | always | URL + company; creates when "Domains" is on |
+| 40 | Configurations | always | engine; one layout or one per type |
 | 50 | Contacts | always | engine |
-| 60 | Layouts | `ImportFlexibleAssetLayouts` or `ImportFlexibleAssets` | collision policy; fields appended |
+| 60 | Layouts | flexible asset layouts or assets on | collision policy; fields appended |
 | 70 | Assets | same | pass 1 match/create, pass 2 populate |
-| 80 | ArticleStubs | `ImportArticles` | |
-| 90 | ArticleContent | `ImportArticles` | Windows only |
-| 100 | Passwords | always | name + username matching; creates when `ImportPasswords` |
+| 80 | ArticleStubs | documents on | |
+| 90 | ArticleContent | documents on | Windows only |
+| 100 | Passwords | always | name + username matching; creates when "Passwords" is on |
 | 110 | LinkRewrite | always | |
 | 200-290 | WrapUpLayouts, Attachments, IPAM, Flags, StandaloneAttachmentArticles, PasswordFolders, Checklists, Relations, Archiving, Vault | per setting | continue on failure |
 
 ## Tests
 
-`tests/Migration.*.Tests.ps1` (Pester 5) mock every Hudu / IT Glue call. CI: `.github/workflows/tests.yml` (parse check, PSScriptAnalyzer errors, Pester).
+`tests/Migration.*.Tests.ps1` (Pester 5) mock every Hudu / IT Glue call, including scripted menu input. CI: `.github/workflows/tests.yml` (parse check, PSScriptAnalyzer errors, Pester).

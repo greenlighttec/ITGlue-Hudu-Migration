@@ -1,5 +1,5 @@
 # Settings: schema, load order, guided setup, export checks, publishing to the session.
-# Load order: script parameters > variables set in the session by the user/GUI > settings file > guided setup.
+# One source of settings: the settings file, written by the guided setup (or settings handed over by the GUI frontend).
 
 if ($IsWindows) { $global:MigrationSettingsRoot = Join-Path $env:APPDATA 'HuduMigration' }
 else { $global:MigrationSettingsRoot = Join-Path $HOME '.config/HuduMigration' }
@@ -26,7 +26,7 @@ function Get-MigrationSettingsSchema {
         New-MigrationSettingDef -Name HuduBaseDomain -Section 'Connections' -Type Url -Required -Prompt 'Hudu base URL (e.g. https://yourinstance.huducloud.com)'
         New-MigrationSettingDef -Name HuduAPIKey -Section 'Connections' -Type Secret -Required -Prompt 'Hudu API key (Admin > API Keys; needs password access)' `
             -Validate { "$($args[0])".Length -eq 24 } -Help 'Hudu API keys are 24 characters.'
-        New-MigrationSettingDef -Name HuduApiSource -Section 'Connections' -Type Choice -Choices @('Gallery', 'Fork') -Default 'Gallery' -Advanced -Variables @('HuduApiSourcePreference') `
+        New-MigrationSettingDef -Name HuduApiSource -Section 'Connections' -Type Choice -Choices @('Gallery', 'Fork') -Default 'Gallery' -Advanced `
             -Prompt 'HuduAPI module source (Gallery = latest stable from PSGallery; Fork = Hudu GitHub fork)'
         New-MigrationSettingDef -Name ITGURL -Section 'Connections' -Type Url -Required -Prompt 'IT Glue URL (e.g. https://your-company.itglue.com)'
         New-MigrationSettingDef -Name ITGCustomDomains -Section 'Connections' -Advanced -Prompt 'Other IT Glue hostnames to rewrite links for, comma separated (custom branded domains), or blank'
@@ -69,8 +69,13 @@ function Get-MigrationSettingsSchema {
         New-MigrationSettingDef -Name skipIntegratorLayouts -Section 'Naming' -Type Bool -Default $false -Prompt 'Skip integrator layouts ("(auto)", "(Liongard)")'
 
         New-MigrationSettingDef -Name ScopedMigration -Section 'Scope' -Type Bool -Default $false -Prompt 'Limit the migration to selected companies'
-        New-MigrationSettingDef -Name ScopedCompanyITGIds -Section 'Scope' -Type StringList -Advanced -Prompt 'IT Glue organization IDs in scope (blank = choose interactively on the first run)'
-        New-MigrationSettingDef -Name MergedOrganizationTypes -Section 'Scope' -Type Bool -Default $false -Advanced -Prompt 'Merge some IT Glue organization types into one existing Hudu company'
+        New-MigrationSettingDef -Name ScopedCompanyITGIds -Section 'Scope' -Type StringList -AskWhen { $true -eq $args[0]['ScopedMigration'] } `
+            -Prompt 'IT Glue organization IDs in scope, comma separated (blank = pick from a list when Companies first runs)'
+        New-MigrationSettingDef -Name MergedOrganizationTypes -Section 'Scope' -Type Bool -Default $false -Prompt 'Put every company of some IT Glue organization types into one existing Hudu company'
+        New-MigrationSettingDef -Name MergedOrganizationTypeNames -Section 'Scope' -Type StringList -AskWhen { $true -eq $args[0]['MergedOrganizationTypes'] } `
+            -Prompt 'IT Glue organization type names to merge, comma separated (blank = pick from a list when Companies first runs)'
+        New-MigrationSettingDef -Name MergedOrganizationTargetCompanyId -Section 'Scope' -AskWhen { $true -eq $args[0]['MergedOrganizationTypes'] } `
+            -Prompt 'Hudu company ID to put those companies into (blank = ask when Companies first runs)'
 
         New-MigrationSettingDef -Name AllowEmptyPasswords -Section 'Behaviour' -Type Bool -Default $true -Advanced -Prompt 'Create passwords whose value is empty (vaulted) with a placeholder to fill later'
         New-MigrationSettingDef -Name allowSettingFlagsAndTypes -Section 'Behaviour' -Type Bool -Default $false -Advanced -Prompt 'Set Hudu flags / flag types during wrap-up'
@@ -99,7 +104,7 @@ function Save-MigrationSettingsFile {
     $dir = Split-Path -Path $Path -Parent
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
     $ordered = [ordered]@{}
-    foreach ($k in ($Settings.Keys | Sort-Object)) { $ordered[$k] = $Settings[$k] }
+    foreach ($k in ($Settings.Keys | Where-Object { $_ -notlike '__*' } | Sort-Object)) { $ordered[$k] = $Settings[$k] }
     $ordered | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Path -Encoding utf8
 }
 
@@ -128,24 +133,11 @@ function ConvertTo-SettingValue {
             return $null
         }
         'Url' { $s = "$Value".Trim() -replace '[\\/]+$', ''; if ($s -and $s -notmatch '^https?://') { $s = "https://$s" }; return $s }
-        'StringList' { return @("$Value" -split '[,;\s]+' | Where-Object { $_ }) }
+        'StringList' { if ($Value -is [array]) { return @($Value | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) }; return @("$Value" -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
         default { return $Value }
     }
 }
 
-function Get-SessionSettingOverride {
-    # A session variable counts as an override only if the user/GUI set it (not a value this script published earlier).
-    param($Def)
-    foreach ($v in $Def.Variables) {
-        $var = Get-Variable -Name $v -Scope Global -ErrorAction SilentlyContinue
-        if ($null -eq $var -or $null -eq $var.Value) { continue }
-        $published = $global:HuduMigrationPublished
-        if ($published -and $published.ContainsKey($v) -and "$($published[$v])" -eq "$($var.Value)") { continue }
-        if ($Def.Type -eq 'Secret') { continue }
-        return (ConvertTo-SettingValue -Def $Def -Value $var.Value)
-    }
-    return $null
-}
 #endregion
 
 #region Guided setup
@@ -194,15 +186,16 @@ function Read-SettingFromUser {
 
 function Invoke-MigrationSetup {
     <#
-    Guided setup. Walks every section, showing current values as defaults, validates each answer, then saves.
-    -Advanced also asks the advanced settings; otherwise they keep their saved value or default.
+    Guided setup. Walks every section (or only -Section), showing current values as defaults, validates each answer,
+    then saves. -Advanced also asks the advanced settings; otherwise they keep their saved value or default.
     #>
-    param([hashtable]$Settings = @{}, [string]$Path = $global:MigrationDefaultSettingsPath, [switch]$Advanced)
+    param([hashtable]$Settings = @{}, [string]$Path = $global:MigrationDefaultSettingsPath, [switch]$Advanced, [string]$Section)
     Write-Host ""
     Write-Host "IT Glue -> Hudu migration setup" -ForegroundColor Cyan
     Write-Host "Answers are saved to $Path. Secrets are stored encrypted for this user and machine and never printed." -ForegroundColor DarkGray
     $section = $null
     foreach ($def in Get-MigrationSettingsSchema) {
+        if ($Section -and $def.Section -ne $Section) { continue }
         if ($def.AskWhen -and -not (& $def.AskWhen $Settings)) { continue }
         if ($def.Advanced -and -not $Advanced) {
             if (-not $Settings.ContainsKey($def.Name) -and $null -ne $def.Default) { $Settings[$def.Name] = $def.Default }
@@ -239,7 +232,6 @@ function Resolve-MigrationSettings {
     #>
     param(
         [string]$Path,
-        [hashtable]$Overrides = @{},
         [switch]$Setup,
         [switch]$Advanced,
         [switch]$NonInteractive
@@ -247,7 +239,7 @@ function Resolve-MigrationSettings {
     $settings = @{}
     $usedPath = $Path
     if (-not $usedPath) {
-        if ($global:environmentSettings -and -not $Setup -and -not $global:HuduMigrationPublished) {
+        if ($global:environmentSettings -and -not $Setup -and -not $global:MigrationSettingsPublished) {
             # Settings loaded by the GUI frontend (not ones this script published on an earlier run, so file edits win).
             if ($global:environmentSettings -is [System.Collections.IDictionary]) { foreach ($k in $global:environmentSettings.Keys) { $settings[$k] = $global:environmentSettings[$k] } }
             else { foreach ($p in $global:environmentSettings.PSObject.Properties) { $settings[$p.Name] = $p.Value } }
@@ -261,11 +253,8 @@ function Resolve-MigrationSettings {
 
     $schema = Get-MigrationSettingsSchema
     foreach ($def in $schema) {
-        $override = Get-SessionSettingOverride -Def $def
-        if ($null -ne $override) { $settings[$def.Name] = $override }
-        elseif ($settings.ContainsKey($def.Name)) { $settings[$def.Name] = ConvertTo-SettingValue -Def $def -Value $settings[$def.Name] }
+        if ($settings.ContainsKey($def.Name)) { $settings[$def.Name] = ConvertTo-SettingValue -Def $def -Value $settings[$def.Name] }
     }
-    foreach ($k in $Overrides.Keys) { $settings[$k] = $Overrides[$k] }
 
     $missing = @($schema | Where-Object { $_.Required -and (-not $_.AskWhen -or (& $_.AskWhen $settings)) -and [string]::IsNullOrWhiteSpace("$($settings[$_.Name])") })
     # Stored secrets that can't be decrypted here (other user/machine) count as missing.
@@ -277,7 +266,7 @@ function Resolve-MigrationSettings {
         }
     }
     if ($Setup -or $missing.Count -gt 0) {
-        if ($NonInteractive -and -not $Setup) { throw "Missing required settings: $(($missing.Name | Select-Object -Unique) -join ', '). Run with -Setup." }
+        if ($NonInteractive -and -not $Setup) { throw "Missing required settings: $(($missing.Name | Select-Object -Unique) -join ', '). Run the script interactively once to complete setup." }
         $settings = Invoke-MigrationSetup -Settings $settings -Path $usedPath -Advanced:$Advanced
     }
     foreach ($def in $schema) { if (-not $settings.ContainsKey($def.Name) -and $null -ne $def.Default) { $settings[$def.Name] = $def.Default } }
@@ -317,7 +306,7 @@ function Publish-MigrationSettings {
     foreach ($k in $Settings.Keys) { if ($k -notlike '__*') { $copy[$k] = $Settings[$k] } }
     Set-Variable -Name settings -Scope Global -Value $copy
     Set-Variable -Name environmentSettings -Scope Global -Value ([pscustomobject]$copy)
-    $global:HuduMigrationPublished = $published
+    $global:MigrationSettingsPublished = $true
 }
 #endregion
 

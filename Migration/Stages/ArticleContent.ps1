@@ -236,7 +236,7 @@ function Invoke-StageArticleContent {
         if ($article.Imported -eq 'Created-By-Script') { Add-StageCount $Result Updated }
         else {
             Add-StageCount $Result Failed
-            Add-MigrationManualAction -Type 'Article - content failed' -Name $article.Name -Company $article.Company.CompanyName -HuduID $article.HuduID -Notes 'Article body could not be written' -Action 'Re-run ArticleContent with -Mode Repair' -HuduUrl $article.HuduObject.url -Result $Result
+            Add-MigrationManualAction -Type 'Article - content failed' -Name $article.Name -Company $article.Company.CompanyName -HuduID $article.HuduID -Notes 'Article body could not be written' -Action 'Use menu option 3 (Fix failed items)' -HuduUrl $article.HuduObject.url -Result $Result
         }
     }
     Save-MigrationState -Name Articles -Value $articles

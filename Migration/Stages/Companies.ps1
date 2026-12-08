@@ -5,7 +5,7 @@ function Resolve-CompanyScope {
     if ($true -ne $Context.Settings['ScopedMigration']) { return ,$AllCompanies }
     $ids = @($Context.Settings['ScopedCompanyITGIds'] | Where-Object { $_ } | ForEach-Object { "$_" })
     if ($ids.Count -eq 0) {
-        if (-not (Test-MigrationCanPrompt)) { throw "Scoped migration is on but no companies are selected. Run with -Setup -Advanced and set ScopedCompanyITGIds." }
+        if (-not (Test-MigrationCanPrompt)) { throw "Scoped migration is on but no companies are selected. Set them in the menu: Change settings > Scope." }
         $chosen = Set-MigrationScope -AllITGCompanies $AllCompanies -InternalCompany $Context.Settings['InternalCompany']
         $ids = @($chosen | ForEach-Object { "$($_.id)" })
         Save-MigrationSetting -Context $Context -Name 'ScopedCompanyITGIds' -Value $ids
@@ -25,7 +25,7 @@ function Resolve-MergedOrganizationTypes {
     $types = @($Context.Settings['MergedOrganizationTypeNames'] | Where-Object { $_ })
     $targetId = $Context.Settings['MergedOrganizationTargetCompanyId']
     if ($types.Count -eq 0 -or -not $targetId) {
-        if (-not (Test-MigrationCanPrompt)) { throw "MergedOrganizationTypes is on but MergedOrganizationTypeNames / MergedOrganizationTargetCompanyId are not set in the settings file." }
+        if (-not (Test-MigrationCanPrompt)) { throw "Merging organization types is on but the types / target company are not set. Set them in the menu: Change settings > Scope." }
         $unique = @($Companies.attributes.'organization-type-name' | Where-Object { $_ } | Sort-Object -Unique)
         $types = @(Select-ObjectFromList -objects $unique -message "Select an IT Glue organization type to merge into a single Hudu company")
         $targetId = Read-Host "Hudu company ID to merge $($types -join ', ') into"
@@ -91,7 +91,7 @@ function Invoke-StageCompanies {
                 $huduCompanies += $hudu
             } else {
                 Add-StageCount $Result Failed
-                Add-MigrationManualAction -Type 'Company - create failed' -Name $name -Notes ($err ?? 'Hudu returned no company') -Action 'Fix the cause and re-run Companies with -Mode Repair' -ITGUrl $itg.attributes.'resource-url' -Result $Result
+                Add-MigrationManualAction -Type 'Company - create failed' -Name $name -Notes ($err ?? 'Hudu returned no company') -Action 'Fix the cause and use menu option 3 (Fix failed items)' -ITGUrl $itg.attributes.'resource-url' -Result $Result
                 $imported = 'Create-Failed'; $hudu = $null
             }
         } elseif ($hudu) { Add-StageCount $Result Matched }
@@ -112,7 +112,7 @@ function Invoke-StageCompanies {
     $all = Merge-MigrationRecords -Existing $previous -Updates $records
     $internalCount = @($all | Where-Object { $_.InternalCompany -eq $true }).Count
     if ($internalCount -ne 1 -and $true -ne $Context.Settings['PlaceInternalDocsInInternalCompany']) {
-        throw "Expected exactly one IT Glue organization named '$internalName' (your internal company); found $internalCount. Fix InternalCompany with -Setup."
+        throw "Expected exactly one IT Glue organization named '$internalName' (your internal company); found $internalCount. Fix it in the menu: Change settings > Knowledge base."
     }
     Save-MigrationState -Name Companies -Value $all
     $null = Get-ITGCompanyLookup   # warms lookups used by later stages
