@@ -1,5 +1,5 @@
 # Settings: schema, load order, guided setup, export checks, publishing to the session.
-# One source of settings: the settings file, written by the guided setup (or settings handed over by the GUI frontend).
+# One source of settings: the settings file, written by the guided setup.
 
 if ($IsWindows) { $global:MigrationSettingsRoot = Join-Path $env:APPDATA 'HuduMigration' }
 else { $global:MigrationSettingsRoot = Join-Path $HOME '.config/HuduMigration' }
@@ -238,14 +238,7 @@ function Resolve-MigrationSettings {
     )
     $settings = @{}
     $usedPath = $Path
-    if (-not $usedPath) {
-        if ($global:environmentSettings -and -not $Setup -and -not $global:MigrationSettingsPublished) {
-            # Settings loaded by the GUI frontend (not ones this script published on an earlier run, so file edits win).
-            if ($global:environmentSettings -is [System.Collections.IDictionary]) { foreach ($k in $global:environmentSettings.Keys) { $settings[$k] = $global:environmentSettings[$k] } }
-            else { foreach ($p in $global:environmentSettings.PSObject.Properties) { $settings[$p.Name] = $p.Value } }
-        }
-        $usedPath = $global:MigrationDefaultSettingsPath
-    }
+    if (-not $usedPath) { $usedPath = $global:MigrationDefaultSettingsPath }
     if (Test-Path -LiteralPath $usedPath) {
         $fromFile = Read-MigrationSettingsFile -Path $usedPath
         foreach ($k in $fromFile.Keys) { if (-not $settings.ContainsKey($k) -or $null -eq $settings[$k]) { $settings[$k] = $fromFile[$k] } }
@@ -306,7 +299,6 @@ function Publish-MigrationSettings {
     foreach ($k in $Settings.Keys) { if ($k -notlike '__*') { $copy[$k] = $Settings[$k] } }
     Set-Variable -Name settings -Scope Global -Value $copy
     Set-Variable -Name environmentSettings -Scope Global -Value ([pscustomobject]$copy)
-    $global:MigrationSettingsPublished = $true
 }
 #endregion
 

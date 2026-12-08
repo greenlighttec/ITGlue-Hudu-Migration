@@ -112,7 +112,7 @@ Receivers verify by recomputing the HMAC over the timestamp, a dot and the raw b
 
 ## Settings
 
-One source: the settings file (`%APPDATA%\HuduMigration\settings.json`), written by the guided setup. Setup runs on the first start, whenever a required setting is missing or can't be decrypted, and from the menu (by section, or everything including advanced options). The settings schema in `Migration/Migration.Settings.ps1` drives the prompts, validation, defaults and `docs/CONFIGURATION.md`. Choices made during a run (company scope, merged organization types) are written back to the same file. The GUI frontend can still hand over a settings object (`$environmentSettings`) before starting the script.
+One source: the settings file (`%APPDATA%\HuduMigration\settings.json`), written by the guided setup. Setup runs on the first start, whenever a required setting is missing or can't be decrypted, and from the menu (by section, or everything including advanced options). The settings schema in `Migration/Migration.Settings.ps1` drives the prompts, validation, defaults and `docs/CONFIGURATION.md`. Choices made during a run (company scope, merged organization types) are written back to the same file.
 
 Secrets (API keys, webhook secret) are stored with `ConvertFrom-SecureString` and never printed or logged. The IT Glue JWT is asked for at run time and not stored (it expires within hours).
 
