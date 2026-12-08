@@ -6,42 +6,39 @@ foreach ($n in 'Test-MigrationWebhookUrl') { if (-not (Get-Command $n -ErrorActi
 $lines = [System.Collections.ArrayList]@(
     '# Configuration guide', '',
     'Generated from `Migration/Migration.Settings.ps1` by `tools/New-ConfigurationDoc.ps1`. Do not edit by hand.', '',
-    'Settings are asked by the guided setup on the first run (`-Setup` to re-run, `-AdvancedSetup` to include advanced ones) and saved to',
-    '`%APPDATA%\HuduMigration\settings.json` (Windows) or `~/.config/HuduMigration/settings.json`. A variable of the same name set in the session',
-    '(for example by dot-sourcing a settings script, or by the GUI) overrides the file for that run. Secrets are stored encrypted for the',
-    'user and machine that saved them and are never printed.', '',
-    'There is no separate API for this tool; every setting is a key in the settings JSON file and, where listed, a session variable.', ''
+    'Every setting is set in the guided setup: it runs the first time you start the script, and afterwards from the menu',
+    '(**4) Change settings**, then a section, or "Everything, including advanced options"). Answers are saved to',
+    '`%APPDATA%\HuduMigration\settings.json` (Windows) or `~/.config/HuduMigration/settings.json`. Secrets are stored',
+    'encrypted for the user and machine that saved them and are never printed. There are no other places to configure the',
+    'migration: no environment variables, no settings scripts, no command-line options (except `-Unattended` for scheduled runs).', ''
 )
 $schema = Get-MigrationSettingsSchema
 foreach ($sectionName in ($schema.Section | Select-Object -Unique)) {
     $section = [pscustomobject]@{ Name = $sectionName; Group = @($schema | Where-Object Section -eq $sectionName) }
     $null = $lines.Add("## $($section.Name)"); $null = $lines.Add('')
-    $null = $lines.Add('| Setting (file key) | Session variable(s) | Type | Default | Asked | Purpose |')
-    $null = $lines.Add('|---|---|---|---|---|---|')
+    $null = $lines.Add('| Setting | Type | Default | Asked | Purpose |')
+    $null = $lines.Add('|---|---|---|---|---|')
     foreach ($d in $section.Group) {
         $type = if ($d.Type -eq 'Choice') { "Choice: $($d.Choices -join ' / ')" } else { $d.Type }
         $default = if ($null -eq $d.Default) { '' } elseif ($d.Default -is [bool]) { "$($d.Default)".ToLower() } else { "$($d.Default)" }
-        $asked = if ($d.Advanced) { 'advanced setup' } elseif ($d.AskWhen) { 'conditional' } else { 'setup' }
+        $asked = if ($d.Advanced) { 'Everything / advanced' } elseif ($d.AskWhen) { 'when it applies' } else { 'always' }
         $req = if ($d.Required) { ' **Required.**' } else { '' }
         $bt = [char]96
         $vars = ($d.Variables | ForEach-Object { $bt + '$' + $_ + $bt }) -join ', '
-        $null = $lines.Add("| $bt$($d.Name)$bt | $vars | $type | $default | $asked | $($d.Prompt -replace '\|', '/').$req |")
+        $null = $lines.Add("| $bt$($d.Name)$bt | $type | $default | $asked | $($d.Prompt -replace '\|', '/').$req |")
     }
     $null = $lines.Add('')
 }
-$null = $lines.Add('## Command-line parameters'); $null = $lines.Add('')
-$null = $lines.Add('| Parameter | Purpose |'); $null = $lines.Add('|---|---|')
-foreach ($p in @(
-    @('-Stages', 'Run exactly these stages, even if completed before. `-ListStages` shows them.'),
-    @('-Mode Full / Repair', 'Full: match, create, backfill. Repair: only items recorded as failed. (Incremental is reserved.)'),
-    @('-ITGIds', 'Only these IT Glue item IDs (per stage: organizations, locations, assets, passwords, ...).'),
-    @('-CompanyITGIds', 'Only items of these IT Glue organizations.'),
-    @('-SettingsPath', 'Use this settings file instead of the default.'),
-    @('-Setup / -AdvancedSetup', 'Re-run the guided setup.'),
-    @('-LoadOnly', 'Load functions, settings and saved state; run nothing (then `Invoke-MigrationStage -Name ...`).'),
-    @('-Unattended', 'Never prompt; missing settings or choices are errors.'),
-    @('-NoResume', 'Run every planned stage even if completed before.'),
-    @('-ListStages', 'List stages and the setting that enables each.')
-)) { $null = $lines.Add("| $([char]96)$($p[0])$([char]96) | $($p[1]) |") }
+$null = $lines.Add('## Menu'); $null = $lines.Add('')
+foreach ($m in @(
+    '1) **Start / continue the migration**: every enabled stage that has not completed yet, in order. Use it again after a stop or failure to carry on.',
+    '2) **Run specific stages**: pick stages by number or name; choose whether to only retry failed items; optionally limit to some companies (by name or IT Glue organization ID) or IT Glue item IDs.',
+    '3) **Fix failed items**: lists stages with failed items and retries only those.',
+    '4) **Change settings**: one section at a time, or everything including advanced options.',
+    '5) **Open the manual actions report**.',
+    '0) **Exit**: functions and state stay loaded in the PowerShell window.'
+)) { $null = $lines.Add("- $m") }
+$null = $lines.Add(''); $null = $lines.Add('The status table above the menu shows every stage, its last result, and how many items need fixing.')
+$null = $lines.Add(''); $null = $lines.Add('`-Unattended` (scheduled runs) skips the menu and runs option 1 without prompting; settings must already be complete.')
 $lines -join "`n" | Set-Content -LiteralPath $OutFile -Encoding utf8
 "Wrote $OutFile"

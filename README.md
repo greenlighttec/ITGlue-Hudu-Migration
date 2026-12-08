@@ -1,20 +1,27 @@
-## Quick start (rewritten runtime)
+## Quick start
+
+Open PowerShell 7 in the repository folder and run:
 
 ```powershell
 . .\ITGlue-Hudu-Migration.ps1
 ```
 
-The first run walks you through setup (connections, export folder, what to migrate, naming, scope, optional signed status webhook) and saves it. Every run after that goes through the enabled stages in order and skips stages already completed, so re-running after a failure resumes where it stopped.
+That's the only command. The first time, a guided setup asks for everything it needs (Hudu and IT Glue connections, the export folder, what to migrate, naming, scope, and an optional signed status webhook) and saves it. After that you get a menu:
 
-```powershell
-. .\ITGlue-Hudu-Migration.ps1 -Stages Assets -Mode Repair         # retry only failed assets
-. .\ITGlue-Hudu-Migration.ps1 -Stages Passwords -ITGIds 123,456   # specific IT Glue items
-. .\ITGlue-Hudu-Migration.ps1 -Stages Contacts -CompanyITGIds 42  # one company
-. .\ITGlue-Hudu-Migration.ps1 -Setup                              # change settings
-. .\ITGlue-Hudu-Migration.ps1 -ListStages                         # what runs, and the setting that enables it
+```
+  1) Start / continue the migration   (every enabled stage not yet completed)
+  2) Run specific stages               (choose stages; optionally only some companies or items)
+  3) Fix failed items                  (retry only what failed, in the stages that have failures)
+  4) Change settings
+  5) Open the manual actions report
+  0) Exit
 ```
 
-See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) (every setting), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (stages, state files, matching, webhook format and signature) and [docs/SECURITY.md](docs/SECURITY.md).
+Above the menu, a status table shows every stage, its last result, and how many items need fixing. Progress is saved after every stage, so you can stop at any time and pick option 1 to carry on.
+
+Every option lives in the setup; there are no environment variables, settings scripts or command-line switches to learn. (`-Unattended` exists only for scheduled runs: it skips the menu and runs option 1.)
+
+More detail: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) (every setting), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (stages, saved state, matching, webhook format and signature), [docs/SECURITY.md](docs/SECURITY.md).
 
 > [!CAUTION]
 > **Please Read this entire document before you begin**
@@ -42,7 +49,7 @@ You'll want to make sure your Hudu instance is prepared for migration and that t
 
 - **How to run:** Clone or download the repository, open the **`release`** folder, and run **`ITGlue-Hudu-Migration.exe`** (double-click or from a terminal). You still need your ITGlue export ZIP, API keys, and a compatible Hudu instance—work through **What you'll need** and **Prerequisites** later in this document before you start.
 - **Settings:** Stored by default under `%APPDATA%\HuduMigration`, same as the PowerShell workflow.
-- **Use PowerShell instead** if you rely on a customized **`environ.example`**, want full session control over variables, or need to manually invoke post-run scripts such as **`Get-MissingRelations.ps1`**, **`Move-AssetsToNewLayout.ps1`**, **`Add-HuduAttachmentsViaAPI.ps1`**, or **`Replace-HuduBase64Images.ps1`** -note, these are ran as part of the main script and are always ran, so you likely wont need to consider post-run scripts.
+- **Use PowerShell instead** (see Quick start) if you want the menu: run specific stages, limit a run to some companies, or retry failed items. Post-run scripts such as `Get-MissingRelations.ps1` and `Add-HuduAttachmentsViaAPI.ps1` run as stages of the migration, so you don't need to run them yourself.
 
 ## What the script does migrate:
 - Companies
@@ -172,48 +179,30 @@ You can [download newest powershell release here](https://github.com/powershell/
 
 > [!IMPORTANT]
 > Some important things to note about the migration:
-> - The script will, for the most part, mirror Flexible Assets in ITGlue. The script ***will not merge asset layouts from ITGlue into ones in Hudu***. Because of this, the script prompts you to create a prefix for asset layouts coming from ITGlue. It's highly recommended to set up a prefix in the script (such as ITG-) as if there is an existing asset layout in Hudu, it will cause a collision and those asset layouts will be skipped.
-> - The script will prompt you on what data types you would like to move (you don't have to migrate everything if you don't want to)
-> - The script will prompt you to run the script unattended--it can take several hours for the script to run start-to-finish, so unattended mode allows you to set it to run autonomously. If you choose not to run unattended, it _does not_ time out, so you can "continue" the script at any time
-> - By default, the lowest-level folders will be included in your articles migration. Previously, this was not the default behavior. To change this, you can set this variable to false `$IncludeIgnoredFirstArticleDirectory = $false` in your environment file
-> - Your internal docs, by default will go into your Global KB. This is usually how to do things in Hudu. However, if you want to migrate internal documents into your internal company instead, set this variable to true `PlaceInternalDocsInInternalCompany = $true` in your environment file (inside the settings hashtable).
+> - The script mirrors IT Glue flexible asset types as Hudu asset layouts. Set a layout prefix in setup (such as `ITG-`) so they don't collide with layouts you already have. If a layout with the same name exists, the migration stops before changing anything, unless you choose **Merge** in setup (Naming); then missing fields are added to the existing layout and nothing is removed.
+> - Setup asks which data types to migrate; you don't have to migrate everything.
+> - The whole migration can take hours. Stages run back to back without pausing; progress is saved after each one, so an interrupted run carries on where it stopped.
+> - Your internal company's documents go to the Global KB by default; setup (Knowledge base) can keep them under the company instead.
 
-Settings will get saved by default to %APPDATA%\HuduMigration. Settings that will be saved include API Keys, URLs, Prefixes, and so on. You can modify the settings.json file directly as long as you use expected values.
+Settings are saved to `%APPDATA%\HuduMigration\settings.json`, including API keys (encrypted for your Windows user). Change them from the menu (option 4), one section at a time.
 
+1. Download or clone the _entire_ repo into a folder on your computer.
+2. In PowerShell 7, from that folder, run `. .\ITGlue-Hudu-Migration.ps1`.
+3. Answer the setup questions the first time, then pick **1) Start / continue the migration**.
 
-1. Download/Clone the _entire_ repo into a folder on your computer.
-2. Use Dot Sourcing to run the main file ". .\ITGlue-Hudu-Migration.ps1" from the path of where you extracted the ZIP file of the repo.
-3. You'll be prompted for the initial setup and it will save the settings to a file.
-4. You can also resume a session and import the saved settings if you need to.
-
-Using Dot Sourcing to load the script will save your answers into variables and so interrupting and resuming the migration but keeping the PowerShell session active will allow you to bypass most of the initial questions. With Dot Sourcing you'll also get access to the variables at the end of the script run to examine the data or modify the parameters of the run. For example change the "$resumeQuestion" from "yes" to "no" or vice versa to resume an import or start over from scratch.
-
-
-It's best to run the script via dot-sourcing a copy of **environ.example** that has been filled out (if you use the environ file, rename it to something like migration.ps1 -- make sure it has the .ps1 extension so you can run it!) or via dot-sourcing the main script. It's best to store the script somewhere easy to run such as C:\temp
-
-**For example, all of the packaged scripts in the repo will automatically run if dot-sourcing from environ file, otherwise, you'll have to manually run them at the end:**
-
-***main invocation***
-
-
-```. .\migration.ps1``` (the modified environ.example file -- recommended) 
-
-or
-
-```. .\ITGlue-Hudu-Migration.ps1```
-
+Running it with the leading `. ` (dot-sourcing) keeps the loaded data in your PowerShell window after you exit the menu, which is handy for troubleshooting.
 
 # Advanced / Other Use Cases
 
 ## 1. Scoped Migrations - 
 
-For scoped migrations, you can either set $ScopedMigration=2 in your environment file or elect for a scoped migration in the initialization questions. It's the final question before things kick off. 
+Turn on **Limit the migration to selected companies** in setup (Scope). You can type the IT Glue organization IDs there, or leave them blank and pick the companies from a list when the Companies stage first runs; the choice is saved.
 
 Just before companies are migrated, you'll be able to select which ITGlue companies you'd like to include in transferring to Hudu. Only the companies you choose and assets/configurations/websites/contacts/locations belonging to those companies will transfer.
 
 ## 2. Merging ITGlue Organization Types
 
-If you have designated an organization type (like vendor, partner, non-profit, manufacturer, client, etc), you can elect to merge one of these ITGlue organization types to a single Hudu company. If you choose this option during startup questions (or if you include $ScopeOrgTypes = 1 in your env file), you'll first select which org type will be merged into a single company in Hudu. Then you'll enter the company ID for the target company. 
+If you have designated an organization type (like vendor, partner, non-profit, manufacturer, client, etc), you can elect to merge one of these ITGlue organization types to a single Hudu company. Turn this on in setup (Scope) and enter the organization type names and the target Hudu company ID there, or leave them blank to pick them when the Companies stage first runs; the choice is saved. 
 
 Any other org types will migrate as usual, but this one org type will be centralized to one hudu company.
 

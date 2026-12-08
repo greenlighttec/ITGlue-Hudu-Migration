@@ -101,7 +101,7 @@ function Invoke-StagePasswords {
         try { $new = (New-HuduPassword @splat -ErrorAction Stop).asset_password } catch { $err = $_.Exception.Message }
         if (-not $new -or -not $new.id) {
             $record.Imported = 'Create-Failed'; Add-StageCount $Result Failed
-            Add-MigrationManualAction -Type 'Password - create failed' -Name $a.name -Company $a.'organization-name' -Notes ($err ?? 'Hudu returned no password') -Action 'Re-run Passwords with -Mode Repair' -ITGUrl $a.'resource-url' -Result $Result
+            Add-MigrationManualAction -Type 'Password - create failed' -Name $a.name -Company $a.'organization-name' -Notes ($err ?? 'Hudu returned no password') -Action 'Use menu option 3 (Fix failed items)' -ITGUrl $a.'resource-url' -Result $Result
             $null = $records.Add($record); continue
         }
         if ($websiteId) {

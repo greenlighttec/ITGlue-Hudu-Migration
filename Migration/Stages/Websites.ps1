@@ -38,7 +38,7 @@ function Invoke-StageWebsites {
             } else {
                 $record.Imported = 'Create-Failed'
                 Add-StageCount $Result Failed
-                Add-MigrationManualAction -Type 'Website - create failed' -Name $name -Company $itg.attributes.'organization-name' -Notes ($err ?? 'Hudu returned no website') -Action 'Re-run Websites with -Mode Repair' -ITGUrl $itg.attributes.'resource-url' -Result $Result
+                Add-MigrationManualAction -Type 'Website - create failed' -Name $name -Company $itg.attributes.'organization-name' -Notes ($err ?? 'Hudu returned no website') -Action 'Use menu option 3 (Fix failed items)' -ITGUrl $itg.attributes.'resource-url' -Result $Result
             }
         } else { $record.Imported = 'Not-Migrated'; Add-StageCount $Result Skipped }
         $null = $records.Add($record)

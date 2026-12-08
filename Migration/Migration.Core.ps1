@@ -49,7 +49,7 @@ function New-MigrationContext {
 }
 
 function Get-MigrationContext {
-    if (-not $global:HuduMigrationContext) { throw "No migration context. Run '. .\ITGlue-Hudu-Migration.ps1 -LoadOnly' first." }
+    if (-not $global:HuduMigrationContext) { throw "No migration context. Start the script first: . .\ITGlue-Hudu-Migration.ps1" }
     return $global:HuduMigrationContext
 }
 
@@ -319,7 +319,7 @@ function Invoke-MigrationStage {
     if ($PSBoundParameters.ContainsKey('Mode')) { $ctx.Mode = $Mode }
     if ($PSBoundParameters.ContainsKey('ITGIds')) { $ctx.Filter.ITGIds = @($ITGIds | ForEach-Object { "$_" }) }
     if ($PSBoundParameters.ContainsKey('CompanyITGIds')) { $ctx.Filter.CompanyITGIds = @($CompanyITGIds | ForEach-Object { "$_" }) }
-    if ($ctx.Mode -eq 'Incremental') { throw "Incremental mode is not implemented yet. Use -Mode Full or -Mode Repair." }
+    if ($ctx.Mode -eq 'Incremental') { throw "Incremental mode is not implemented yet. Use Full or Repair." }
 
     $stage = Get-MigrationStageRegistry | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
     if (-not $stage) { throw "Unknown stage '$Name'. Stages: $((Get-MigrationStageRegistry).Name -join ', ')" }

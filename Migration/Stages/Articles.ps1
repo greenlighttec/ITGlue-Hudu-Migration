@@ -38,7 +38,7 @@ function Invoke-StageArticleStubs {
         if ($stub) { Add-StageCount $Result Created; $null = $records.Add($stub) }
         else {
             Add-StageCount $Result Failed
-            Add-MigrationManualAction -Type 'Article - not created' -Name $doc.name -Company $doc.organization -Notes 'Document folder/HTML not found in the export, company not matched, or Hudu rejected the article' -Action 'Migrate this document manually or fix and re-run ArticleStubs with -Mode Repair' -Data $doc.locator -Result $Result
+            Add-MigrationManualAction -Type 'Article - not created' -Name $doc.name -Company $doc.organization -Notes 'Document folder/HTML not found in the export, company not matched, or Hudu rejected the article' -Action 'Migrate this document manually or fix and use menu option 3 (Fix failed items)' -Data $doc.locator -Result $Result
         }
     }
     $base = Merge-MigrationRecords -Existing $previous -Updates $records

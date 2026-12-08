@@ -4,7 +4,7 @@ BeforeAll {
 
 Describe 'Settings resolution' {
     BeforeEach {
-        foreach ($v in @('environmentSettings', 'HuduMigrationPublished') + @(Get-MigrationSettingsSchema | ForEach-Object { $_.Variables })) { Remove-Variable -Name $v -Scope Global -ErrorAction SilentlyContinue }
+        foreach ($v in @('environmentSettings', 'MigrationSettingsPublished') + @(Get-MigrationSettingsSchema | ForEach-Object { $_.Variables })) { Remove-Variable -Name $v -Scope Global -ErrorAction SilentlyContinue }
         $script:path = Join-Path $TestDrive "settings-$([guid]::NewGuid().Guid).json"
         $script:export = Join-Path $TestDrive 'export'; $null = New-Item -ItemType Directory -Path $script:export -Force
         'id,name' | Set-Content (Join-Path $script:export 'organizations.csv')
@@ -24,17 +24,22 @@ Describe 'Settings resolution' {
         $s.MigrationLogs | Should -Match 'acme\.itglue\.com'
     }
 
-    It 'lets a variable set in the session override the file' {
+    It 'uses only the settings file: a variable left in the session does not change it' {
         $global:ImportPasswords = $true
+        (Resolve-MigrationSettings -Path $script:path -NonInteractive).ImportPasswords | Should -BeFalse
+    }
+
+    It 'picks up edits to the file on the next load in the same session' {
+        $s = Resolve-MigrationSettings -Path $script:path -NonInteractive
+        Publish-MigrationSettings -Settings $s
+        $file = Read-MigrationSettingsFile -Path $script:path; $file.ImportPasswords = $true; Save-MigrationSettingsFile -Settings $file -Path $script:path
         (Resolve-MigrationSettings -Path $script:path -NonInteractive).ImportPasswords | Should -BeTrue
     }
 
-    It 'ignores a session variable this script published itself' {
+    It 'never writes internal keys into the settings file' {
         $s = Resolve-MigrationSettings -Path $script:path -NonInteractive
-        Publish-MigrationSettings -Settings $s
-        $global:ImportPasswords | Should -BeFalse
-        $file = Read-MigrationSettingsFile -Path $script:path; $file.ImportPasswords = $true; Save-MigrationSettingsFile -Settings $file -Path $script:path
-        (Resolve-MigrationSettings -Path $script:path -NonInteractive).ImportPasswords | Should -BeTrue
+        Save-MigrationSettingsFile -Settings $s -Path $script:path
+        (Read-MigrationSettingsFile -Path $script:path).ContainsKey('__SettingsPath') | Should -BeFalse
     }
 
     It 'fails unattended when a required setting is missing' {

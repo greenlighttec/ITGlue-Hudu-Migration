@@ -202,10 +202,10 @@ function Set-HuduInstance {
 function Set-ExternalModulesInitialized {
     param (
             [string]$HAPImodulePath = "C:\Users\$env:USERNAME\Documents\GitHub\HuduAPI\HuduAPI\HuduAPI.psm1",
-            # Where HuduAPI comes from. Gallery (default): latest stable from PSGallery, installed/updated for CurrentUser.
+            # Where HuduAPI comes from (chosen in setup). Gallery (default): latest stable from PSGallery, installed/updated for CurrentUser.
             # Fork: Hudu-Technologies-Inc GitHub fork (git/zip), bundled HAPI.zip as fallback.
             [ValidateSet('Gallery', 'Fork')]
-            [string]$HuduApiSource = $($env:HUDUAPI_SOURCE ?? 'Gallery'),
+            [string]$HuduApiSource = 'Gallery',
             # Lowest Gallery version this script is verified against (all HuduAPI functions the repo calls exist in it).
             [version]$MinimumGalleryHuduApiVersion = [version]'4.1.2',
             [bool]$use_hudu_fork = $($HuduApiSource -eq 'Fork'),

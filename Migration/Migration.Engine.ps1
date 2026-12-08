@@ -214,7 +214,7 @@ function Sync-MigrationAssetItems {
         # A layout this migration hasn't used yet counts as a collision unless the policy is Merge (same rule as the old pre-flight check).
         $usedBefore = @($PreviousRecords | Where-Object { (Get-HuduIdFromRecord $_) -and "$($_.HuduObject.asset_layout_id)" -eq "$($layout.id)" }).Count -gt 0
         if (-not $usedBefore -and "$($Context.Settings['LayoutCollisionPolicy'])" -ne 'Merge') {
-            throw "Hudu layout '$LayoutName' (id $($layout.id)) already exists and this migration has not used it yet. Rename it in Hudu, or set LayoutCollisionPolicy to Merge with -Setup (existing assets are matched by IT Glue ID / name, fields are only added)."
+            throw "Hudu layout '$LayoutName' (id $($layout.id)) already exists and this migration has not used it yet. Rename it in Hudu, or choose Merge in the menu: Change settings > Naming (existing assets are matched by IT Glue ID / name, fields are only added)."
         }
         $sync = Sync-HuduLayoutFields -LayoutId ([int]$layout.id) -DesiredFields @($allSpecs | ForEach-Object { $_.Clone() })
         foreach ($f in $sync.Failed) { Add-MigrationManualAction -Type "$MigrationName layout field" -Name $LayoutName -Field $f -Notes "Field could not be added: $($sync.Error)" -Action 'Add the field to the layout manually' -Result $Result }
@@ -279,7 +279,7 @@ function Sync-MigrationAssetItems {
         try { $new = (New-HuduAsset -name $itg.attributes.name -company_id $companyHuduId -asset_layout_id $layout.id -fields $sel.Fields -ErrorAction Stop).asset } catch { $err = $_.Exception.Message }
         if (-not $new -or -not $new.id) {
             Add-StageCount $Result Failed
-            Add-MigrationManualAction -Type "$MigrationName - create failed" -Name $itg.attributes.name -Company $itg.attributes.'organization-name' -Notes ($err ?? 'Hudu returned no asset (see the HuduAPI error log)') -Action 'Fix the cause and re-run this stage with -Mode Repair' -ITGUrl $itg.attributes.'resource-url' -Result $Result
+            Add-MigrationManualAction -Type "$MigrationName - create failed" -Name $itg.attributes.name -Company $itg.attributes.'organization-name' -Notes ($err ?? 'Hudu returned no asset (see the HuduAPI error log)') -Action 'Fix the cause and use menu option 3 (Fix failed items)' -ITGUrl $itg.attributes.'resource-url' -Result $Result
             $null = $records.Add((New-MigrationRecord -ITGObject $itg -Asset $null -Imported 'Create-Failed' -MatchedBy 'None'))
             continue
         }
