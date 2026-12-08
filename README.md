@@ -27,7 +27,7 @@ More detail: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) (every setting), [do
 > **Please Read this entire document before you begin**
 
 # Getting Started
-You'll want to make sure your Hudu instance is prepared for migration and that the machine you use to run this migration (executable or PowerShell) is also properly prepared.
+You'll want to make sure your Hudu instance is prepared for migration and that the machine you use to run this migration is also properly prepared.
 
 > [!NOTE]
 > This is the Hudu Technologies Fork of an amazing open-source project.
@@ -39,17 +39,6 @@ You'll want to make sure your Hudu instance is prepared for migration and that t
 
 > [!IMPORTANT]
 > You must be on the ITGlue **Enterprise Plan** (or a legacy plan with API Access) to be able to run the migration.
-
-## Windows executable (recommended)
-
-**This is how most people run the migration.** The repository includes a pre-built Windows app at **`release/ITGlue-Hudu-Migration.exe`**. It runs the same interactive flow as the main PowerShell script and uses the same default settings location.
-
-<img width="1248" height="1066" alt="H83uf1uxHZ2OZnqzbyMXl (1)" src="https://github.com/user-attachments/assets/09386a13-79ab-4da2-8f46-cd121da5b5f0" /> <img width="1244" height="1192" alt="u8AsTcss0nzSAjYT5tXzc (1)" src="https://github.com/user-attachments/assets/eeb70697-89cc-4666-99cb-d7f46133600c" />
-
-
-- **How to run:** Clone or download the repository, open the **`release`** folder, and run **`ITGlue-Hudu-Migration.exe`** (double-click or from a terminal). You still need your ITGlue export ZIP, API keys, and a compatible Hudu instance—work through **What you'll need** and **Prerequisites** later in this document before you start.
-- **Settings:** Stored by default under `%APPDATA%\HuduMigration`, same as the PowerShell workflow.
-- **Use PowerShell instead** (see Quick start) if you want the menu: run specific stages, limit a run to some companies, or retry failed items. Post-run scripts such as `Get-MissingRelations.ps1` and `Add-HuduAttachmentsViaAPI.ps1` run as stages of the migration, so you don't need to run them yourself.
 
 ## What the script does migrate:
 - Companies
@@ -283,7 +272,7 @@ Password relations are only available from ITGlue when querying the API directly
 
 # Disclaimer
 
-This migration tool (PowerShell scripts, packaged executable, and all other items in the repository) is provided "as-is" without any warranties or guarantees, express or implied. The authors and Hudu Technologies make no guarantees regarding the accuracy, reliability, or suitability of the script for any purpose.
+This migration tool (PowerShell scripts and all other items in the repository) is provided "as-is" without any warranties or guarantees, express or implied. The authors and Hudu Technologies make no guarantees regarding the accuracy, reliability, or suitability of the script for any purpose.
 
 By using this tool, you acknowledge that you do so at your own risk. The authors and Hudu Technologies shall not be liable for any damages, losses, or issues that may arise from its use, including but not limited to data loss, system failures, or security breaches. Always review the code thoroughly and test it in a safe environment before deploying it in a production setting.
 

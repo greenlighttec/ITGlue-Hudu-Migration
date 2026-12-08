@@ -4,7 +4,7 @@ BeforeAll {
 
 Describe 'Settings resolution' {
     BeforeEach {
-        foreach ($v in @('environmentSettings', 'MigrationSettingsPublished') + @(Get-MigrationSettingsSchema | ForEach-Object { $_.Variables })) { Remove-Variable -Name $v -Scope Global -ErrorAction SilentlyContinue }
+        foreach ($v in @('environmentSettings') + @(Get-MigrationSettingsSchema | ForEach-Object { $_.Variables })) { Remove-Variable -Name $v -Scope Global -ErrorAction SilentlyContinue }
         $script:path = Join-Path $TestDrive "settings-$([guid]::NewGuid().Guid).json"
         $script:export = Join-Path $TestDrive 'export'; $null = New-Item -ItemType Directory -Path $script:export -Force
         'id,name' | Set-Content (Join-Path $script:export 'organizations.csv')
