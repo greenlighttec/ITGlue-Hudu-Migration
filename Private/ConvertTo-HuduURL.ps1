@@ -134,6 +134,9 @@ function Update-StringWithCaptureGroups {
     
         if ($HuduUrl) {
             $HuduUrl = $HuduUrl.replace("http://","https://")
+            # Rich text gets a host-free link: Hudu builds object urls from its own configured domain, which can be
+            # wrong (or differ from the address users browse to). Plain text keeps the absolute url Hudu returned.
+            if ($type -eq 'rich' -and $HuduUrl -match '^https?://') { $HuduUrl = ([uri]$HuduUrl).PathAndQuery }
             if ($type -eq 'rich') {
             $ReplacementString = @"
             <A HREF="$HuduUrl">$HuduName</A>
