@@ -1,24 +1,6 @@
 # Stage: ArticleContent. Fills article bodies from the IT Glue export HTML and uploads embedded images.
 # Body below is the previous script's per-article content step (Windows only: uses the HTMLFile COM object).
 
-function Find-ExportImageFile {
-    # Finds an exported image by literal folder + name prefix (the export sometimes drops or adds an extension).
-    # Get-Item -Path "<path>*" treated the '?' of a \\?\ long-path prefix and any [ ] in folder names as wildcards and
-    # found nothing, although the file was there. A short path loses the \\?\ prefix so image tools can open it.
-    param([AllowNull()][string]$Path)
-    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
-    $dir = [IO.Path]::GetDirectoryName($Path); $leaf = [IO.Path]::GetFileName($Path)
-    if (-not $dir -or -not $leaf) { return $null }
-    $file = Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -eq $leaf } | Select-Object -First 1
-    if (-not $file) {
-        $file = Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name.StartsWith($leaf, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
-    }
-    if ($file -and $file.FullName.StartsWith('\\?\') -and $file.FullName.Length -lt 250) { return Get-Item -LiteralPath $file.FullName.Substring(4) }
-    return $file
-}
-
 function Update-MigratedArticleContent {
     # -ReturnHtml: build the body (images are still uploaded) and return it instead of writing it to Hudu.
     param([Parameter(Mandatory)]$Article, [switch]$ReturnHtml)
@@ -75,9 +57,9 @@ function Update-MigratedArticleContent {
                 Write-Host "Processing IMG: $tnImgPath"
                 
                 # Some logic to test for the original data source being specified vs the thumbnail. Grab the Thumbnail or final source.
-                if ($fullImgUrl -and ($foundFile = Find-ExportImageFile $fullImgPath)) {
+                if ($fullImgUrl -and ($foundFile = Get-Item -LiteralPath "$fullImgPath" -ErrorAction SilentlyContinue)) {
                     $imagePath = $foundFile.FullName
-                } elseif ($tnImgUrl -and ($foundFile = Find-ExportImageFile $tnImgPath)) {
+                } elseif ($tnImgUrl -and ($foundFile = Get-Item -LiteralPath "$tnImgPath" -ErrorAction SilentlyContinue)) {
                     $imagePath = $foundFile.FullName
                 } else { 
                     Remove-Variable -Name imagePath -ErrorAction SilentlyContinue
