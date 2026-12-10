@@ -61,10 +61,10 @@ param(
     $UploadUrl = $UploadObject.url ?? $UploadObject.file_url ?? $UploadObject.download_url
 
     if ([string]::IsNullOrWhiteSpace($UploadUrl)) { return $null }
-    if ($UploadUrl -match '^https?://') { return [string]$UploadUrl }
-    if ([string]::IsNullOrWhiteSpace($HuduBaseDomain)) { return [string]$UploadUrl }
-
-    return "$($HuduBaseDomain.TrimEnd('/'))/$($UploadUrl.TrimStart('/'))"
+    # Host-free: Hudu builds upload urls from its own configured domain, which can be wrong. These urls replace
+    # links inside Hudu content, where a path resolves against whatever address the user is browsing.
+    if ($UploadUrl -match '^https?://') { return ([uri]$UploadUrl).PathAndQuery }
+    return '/' + ([string]$UploadUrl).TrimStart('/')
 }
 
 function Add-AttachmentUrlMapEntry {
