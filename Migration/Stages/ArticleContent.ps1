@@ -2,7 +2,8 @@
 # Body below is the previous script's per-article content step (Windows only: uses the HTMLFile COM object).
 
 function Update-MigratedArticleContent {
-    param([Parameter(Mandatory)]$Article)
+    # -ReturnHtml: build the body (images are still uploaded) and return it instead of writing it to Hudu.
+    param([Parameter(Mandatory)]$Article, [switch]$ReturnHtml)
     $page_out = ''
     $imagePath = $null
 	    
@@ -121,23 +122,8 @@ function Update-MigratedArticleContent {
                             $imageObject.src = [string]$NewImageURL
                             Write-Host "Setting <img>.src to: $NewImageURL"
 
-                            # Try to find a matching <a> link around the image
-                            # The <a> wrapping this image: its parent element, else a link whose content contains the (updated) <img>.
-                            $ImgLink = if ($imageObject.parentElement -and "$($imageObject.parentElement.tagName)" -ieq 'A') {
-                                $imageObject.parentElement
-                            } else {
-                                $html.Links | Where-Object { "$($_.innerHTML)".Contains([string]$imageObject.outerHTML) } | Select-Object -First 1
-                            }
-                            
-                            if ($ImgLink) {
-                                if ($ImgLink.PSObject.Properties.Match("href")) {
-                                    $ImgLink.href = [string]$NewImageURL
-                                } else {
-                                    Write-Host "Image link object found but 'href' property is not present on it"
-                                }
-                            } else {
-                                write-verbose "Image link object was not found for innerHTML: $imgHTML"
-                            }
+                            # The <a> around the image is deliberately not modified: changing it through the HTMLFile document
+                            # produced blank article bodies on a retry. The original script never changed it either.
                         } catch {
             # issue during HTML replace / parse
                             $ManualLog = [PSCustomObject]@{
@@ -184,6 +170,16 @@ function Update-MigratedArticleContent {
 
     if ($page_out -eq '') {
         $page_out = 'Empty Document in IT Glue Export - Please Check IT Glue'
+    }
+
+    if ($ReturnHtml) { return $page_out }
+
+    # Never replace an article with a body that has no text and no images.
+    $visibleText = ([regex]::Replace(([regex]::Replace($page_out, '(?is)<(script|style|head)[^>]*>.*?</\1>', '')), '<[^>]+>', '') -replace '&nbsp;|\s', '')
+    if ($visibleText.Length -eq 0 -and $page_out -notmatch '(?i)<img\b') {
+        $Article.Imported = 'Content-Failed'
+        Write-Host "$($Article.name): rebuilt body has no text or images ($($page_out.Length) chars); not written to Hudu. Inspect it with -ReturnHtml." -ForegroundColor Red
+        return
     }
 			
 				
