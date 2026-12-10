@@ -116,14 +116,19 @@ function Update-MigratedArticleContent {
                             continue
                         }
                         try {                                    
-                            $NewImageURL = $UploadImage.public_photo.url.replace($HuduBaseDomain, '')
+                            # Keep only the path: Hudu returns the url on its own configured host, which can differ from
+                            # the host the script talks to, so replacing $HuduBaseDomain alone can leave a wrong absolute url.
+                            $photoUrl = [string]$UploadImage.public_photo.url
+                            if (-not $photoUrl) { throw "Hudu returned no url for the uploaded photo." }
+                            $NewImageURL = if ($photoUrl -match '^https?://') { ([uri]$photoUrl).PathAndQuery } else { $photoUrl }
 
                             # Update the <img> tag src
                             $imageObject.src = [string]$NewImageURL
                             Write-Host "Setting <img>.src to: $NewImageURL"
 
                             # The <a> around the image is deliberately not modified: changing it through the HTMLFile document
-                            # produced blank article bodies on a retry. The original script never changed it either.
+                            # produced blank article bodies on a retry. The original script's lookup for that <a> compared the
+                            # <img>'s innerHTML (always empty) to its outerHTML, so it never matched and never changed it.
                         } catch {
             # issue during HTML replace / parse
                             $ManualLog = [PSCustomObject]@{
