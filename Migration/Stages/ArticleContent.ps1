@@ -211,6 +211,7 @@ function Update-MigratedArticleContent {
     $updatedArticle = Set-HuduArticle @ArticleSplat
     if (-not $updatedArticle) {
         $Article.Imported = 'Content-Failed'
+        Write-Host "$($Article.name): writing the article body to Hudu failed (article $($Article.HuduID)). Hudu's reason is in the HuduAPI error log (files named _api_v1_articles_...)." -ForegroundColor Red
         return
     }
     Write-Host "$($Article.name) completed" -ForegroundColor Green
