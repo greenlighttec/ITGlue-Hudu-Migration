@@ -140,3 +140,50 @@ function Repair-MigratedLinkHost {
     $results | Group-Object Kind, Status | ForEach-Object { Write-Host ("{0,6}  {1}" -f $_.Count, $_.Name) }
     return $results
 }
+
+function Invoke-LinkHostRepairFromDryRun {
+    <#
+    Applies the results of Repair-MigratedLinkHost -DryRun without re-reading every record: only the WouldFix entries are
+    written. Companies, articles and passwords are written from the dry run's After text. Assets are re-read (only the
+    WouldFix ones) because the merged update needs the asset's current fields.
+      $applied = Invoke-LinkHostRepairFromDryRun -DryRunResults $r
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][array]$DryRunResults)
+    $todo = @($DryRunResults | Where-Object Status -eq 'WouldFix')
+    Write-Host "Writing $($todo.Count) records from the dry run" -ForegroundColor Cyan
+    $out = [System.Collections.ArrayList]@()
+    $i = 0
+    foreach ($e in $todo) {
+        $i++
+        $updated = $null; $err = 'Hudu returned nothing (see the HuduAPI error log)'
+        try {
+            switch ($e.Kind) {
+                'Company'  { $updated = Set-HuduCompany -Id ([int]$e.HuduID) -Notes $e.After -ErrorAction Stop }
+                'Article'  { $updated = Set-HuduArticle -Id ([int]$e.HuduID) -Name $e.Name -Content $e.After -ErrorAction Stop }
+                'Password' { $updated = Set-HuduPassword -Id ([int]$e.HuduID) -Description $e.After -ErrorAction Stop }
+                'Asset' {
+                    $rec = $MatchedAssets | Where-Object { "$($_.HuduID)" -eq "$($e.HuduID)" -and $_.ITGObject } | Select-Object -First 1
+                    $asset = (Get-HuduAssets -Id ([int]$e.HuduID)) | Select-Object -First 1
+                    if (-not $rec -or -not $asset) { $err = 'Asset or its migration record not found'; break }
+                    $values = [ordered]@{}
+                    foreach ($pair in ($e.After -split '; ')) {
+                        $label = ($pair -split ' = ', 2)[0]
+                        $values[$label] = if ($label -eq 'ITGlue URL') { "$($rec.ITGObject.attributes.'resource-url')" } else { "$($rec.ITGObject.id)" }
+                    }
+                    $updated = Set-HuduAssetFieldsMerged -Asset $asset -Values $values
+                }
+            }
+        } catch { $err = $_.Exception.Message }
+        $status = if ($updated) { 'Fixed' } else { 'Failed' }
+        $null = $out.Add([pscustomobject]@{ Kind = $e.Kind; HuduID = $e.HuduID; Name = $e.Name; Status = $status; Links = $e.Links; Error = $(if ($updated) { $null } else { $err }); Before = $e.Before; After = $e.After })
+        Write-Host ("  [{0}/{1}] [{2}] {3} ({4}): {5} {6}" -f $i, $todo.Count, $e.Kind, $e.Name, $e.HuduID, $status, $(if (-not $updated) { $err })) -ForegroundColor $(if ($updated) { 'Green' } else { 'Red' })
+    }
+    if ($MigrationLogs) {
+        $file = Join-Path $MigrationLogs "LinkHostRepair-$(Get-Date -Format yyyyMMdd-HHmmss).json"
+        $out | ConvertTo-Json -Depth 5 | Out-File $file
+        Write-Host "Before/after saved to $file" -ForegroundColor Cyan
+    }
+    $out | Group-Object Kind, Status | ForEach-Object { Write-Host ("{0,6}  {1}" -f $_.Count, $_.Name) }
+    return $out
+}
