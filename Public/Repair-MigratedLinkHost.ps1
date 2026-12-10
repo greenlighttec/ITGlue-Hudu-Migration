@@ -29,7 +29,7 @@ function Get-MigratedHuduPathSet {
             }
         }
     }
-    return $set
+    return ,$set   # comma: keep the HashSet (otherwise PowerShell unrolls it into an array, or $null when empty)
 }
 
 function Convert-WrongHostLinks {
@@ -58,7 +58,27 @@ function Repair-MigratedLinkHost {
         [Parameter(Mandatory)][string]$CorrectBaseUrl,
         [switch]$DryRun
     )
+    $idsOf = { param($list) @($list | ForEach-Object { "$($_.HuduID)" } | Where-Object { $_ -match '^\d+$' } | Select-Object -Unique) }
+    $companyIds = & $idsOf $MatchedCompanies
+    $articleIds = & $idsOf $MatchedArticles
+    $passwordIds = & $idsOf (@($MatchedPasswords) + @($MatchedAssetPasswords))
+    $assetRecs = @($MatchedAssets | Where-Object { "$($_.HuduID)" -match '^\d+$' -and $_.ITGObject })
+    Write-Host "Migrated Hudu IDs: $($companyIds.Count) companies, $($articleIds.Count) articles, $($passwordIds.Count) passwords, $($assetRecs.Count) assets" -ForegroundColor Cyan
+
+    # Bulk reads (a few paged list calls) instead of one call per record.
+    $byId = { param($items) $h = @{}; foreach ($x in @($items)) { if ($x.id) { $h["$($x.id)"] = $x } }; $h }
+    Write-Host 'Reading companies, articles, passwords and assets from Hudu (bulk)...' -ForegroundColor Cyan
+    $allCompanies = if ($companyIds.Count) { & $byId (Get-HuduCompanies) } else { @{} }
+    $allArticles = if ($articleIds.Count) { & $byId (Get-HuduArticles) } else { @{} }
+    $allPasswords = if ($passwordIds.Count) { & $byId (Get-HuduPasswords) } else { @{} }
+    $allAssets = if ($assetRecs.Count) { & $byId (Get-HuduAssets) } else { @{} }
+    Write-Host "Read $($allCompanies.Count) companies, $($allArticles.Count) articles, $($allPasswords.Count) passwords, $($allAssets.Count) assets" -ForegroundColor Cyan
+
+    # Paths that belong to migrated records: from the logs and from the live objects of the migrated IDs.
     $paths = Get-MigratedHuduPathSet
+    foreach ($pair in @(@($allCompanies, $companyIds), @($allArticles, $articleIds), @($allPasswords, $passwordIds), @($allAssets, @($assetRecs | ForEach-Object { "$($_.HuduID)" })))) {
+        foreach ($id in $pair[1]) { $u = $pair[0][$id].url; if ("$u" -match '^https?://[^/]+(/[^?#]*)') { $null = $paths.Add($Matches[1].TrimEnd('/')) } }
+    }
     Write-Host "Migrated record paths known: $($paths.Count)" -ForegroundColor Cyan
     $results = [System.Collections.ArrayList]@()
     $fix = {
@@ -74,8 +94,8 @@ function Repair-MigratedLinkHost {
 
     # Companies (notes, rich text)
     Write-Host 'Companies...' -ForegroundColor Cyan
-    foreach ($id in @($MatchedCompanies | ForEach-Object { $_.HuduID } | Where-Object { "$_" -match '^\d+$' } | Select-Object -Unique)) {
-        $c = (Get-HuduCompanies -Id ([int]$id)) | Select-Object -First 1
+    foreach ($id in $companyIds) {
+        $c = $allCompanies[$id]
         if (-not $c) { & $add 'Company' $id '' 'NotFound' 0 $null $null $null; continue }
         $r = & $fix $c.notes 'Relative'
         if ($r.Count -eq 0) { & $add 'Company' $id $c.name 'Clean' 0 $null $null $null; continue }
@@ -87,8 +107,8 @@ function Repair-MigratedLinkHost {
 
     # Articles (content, rich text)
     Write-Host 'Articles...' -ForegroundColor Cyan
-    foreach ($id in @($MatchedArticles | ForEach-Object { $_.HuduID } | Where-Object { "$_" -match '^\d+$' } | Select-Object -Unique)) {
-        $a = Get-HuduArticles -Id ([int]$id); $a = $a.article ?? $a
+    foreach ($id in $articleIds) {
+        $a = $allArticles[$id]
         if (-not $a) { & $add 'Article' $id '' 'NotFound' 0 $null $null $null; continue }
         $r = & $fix $a.content 'Relative'
         if ($r.Count -eq 0) { & $add 'Article' $id $a.name 'Clean' 0 $null $null $null; continue }
@@ -100,9 +120,8 @@ function Repair-MigratedLinkHost {
 
     # Passwords and asset passwords (description, plain text)
     Write-Host 'Passwords...' -ForegroundColor Cyan
-    $pwIds = @(@($MatchedPasswords) + @($MatchedAssetPasswords) | ForEach-Object { $_.HuduID } | Where-Object { "$_" -match '^\d+$' } | Select-Object -Unique)
-    foreach ($id in $pwIds) {
-        $p = Get-HuduPasswords -Id ([int]$id); $p = $p.asset_password ?? $p
+    foreach ($id in $passwordIds) {
+        $p = $allPasswords[$id]
         if (-not $p) { & $add 'Password' $id '' 'NotFound' 0 $null $null $null; continue }
         $r = & $fix $p.description 'Absolute'
         if ($r.Count -eq 0) { & $add 'Password' $id $p.name 'Clean' 0 $null $null $null; continue }
@@ -114,8 +133,8 @@ function Repair-MigratedLinkHost {
 
     # Flexible assets: identity fields overwritten with a Hudu link by the old rewrite
     Write-Host 'Assets (ITGlue URL / ITGlue ID fields)...' -ForegroundColor Cyan
-    foreach ($rec in @($MatchedAssets | Where-Object { "$($_.HuduID)" -match '^\d+$' -and $_.ITGObject })) {
-        $asset = (Get-HuduAssets -Id ([int]$rec.HuduID)) | Select-Object -First 1
+    foreach ($rec in $assetRecs) {
+        $asset = $allAssets["$($rec.HuduID)"]
         if (-not $asset) { & $add 'Asset' $rec.HuduID $rec.Name 'NotFound' 0 $null $null $null; continue }
         $want = [ordered]@{ 'ITGlue URL' = "$($rec.ITGObject.attributes.'resource-url')"; 'ITGlue ID' = "$($rec.ITGObject.id)" }
         $values = [ordered]@{}
