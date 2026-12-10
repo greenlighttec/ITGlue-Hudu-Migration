@@ -9,10 +9,10 @@ function Find-ExportImageFile {
     if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
     $dir = [IO.Path]::GetDirectoryName($Path); $leaf = [IO.Path]::GetFileName($Path)
     if (-not $dir -or -not $leaf) { return $null }
-    $file = Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+    $file = Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -eq $leaf } | Select-Object -First 1
     if (-not $file) {
-        $file = Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+        $file = Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue |
             Where-Object { $_.Name.StartsWith($leaf, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
     }
     if ($file -and $file.FullName.StartsWith('\\?\') -and $file.FullName.Length -lt 250) { return Get-Item -LiteralPath $file.FullName.Substring(4) }
