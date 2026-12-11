@@ -63,6 +63,12 @@ function Get-MigrationSettingsSchema {
 
         New-MigrationSettingDef -Name ConPromptPrefix -Section 'Naming' -Variables @('ConfigurationPrefix') -Prompt 'Prefix for configuration layout names (e.g. ITGlue-), or blank'
         New-MigrationSettingDef -Name FAPromptPrefix -Section 'Naming' -Variables @('FlexibleLayoutPrefix') -Prompt 'Prefix for flexible asset layout names (e.g. ITGlue-), or blank'
+        New-MigrationSettingDef -Name ConImportAssetLayoutName -Section 'Naming' -Default 'People' -AskWhen { $true -eq $args[0]['ImportContacts'] } `
+            -Prompt 'Hudu asset layout name for contacts (an existing layout with this name is used)'
+        New-MigrationSettingDef -Name LocImportAssetLayoutName -Section 'Naming' -Default 'Locations' -AskWhen { $true -eq $args[0]['ImportLocations'] } `
+            -Prompt 'Hudu asset layout name for locations (an existing layout with this name is used)'
+        New-MigrationSettingDef -Name ConfigMigrationName -Section 'Naming' -Default 'Configurations' -AskWhen { $true -eq $args[0]['ImportConfigurations'] -and $true -ne $args[0]['SplitConfigurations'] } `
+            -Prompt 'Hudu asset layout name for configurations (the configuration prefix is added in front)'
         New-MigrationSettingDef -Name IncludeITGlueID -Section 'Naming' -Type Bool -Default $true -Prompt 'Add ITGlue ID / URL fields to Locations, Configurations and Contacts layouts (needed to match them on re-runs)'
         New-MigrationSettingDef -Name LayoutCollisionPolicy -Section 'Naming' -Type Choice -Choices @('Stop', 'Merge') -Default 'Stop' `
             -Prompt 'When a Hudu layout with the target name already exists: Stop before migrating, or Merge (add missing fields, never remove)'
@@ -292,7 +298,7 @@ function Publish-MigrationSettings {
         LayoutIconBackGroundColor = '#6136ff'; LayoutIconForegroundColor = '#ffffff'
         ITGPrimaryLocationNames = @('Primary Address', 'Main', 'Head Office', 'Main Office'); HuduPrimaryLocationNames = @('Primary Address')
     }
-    foreach ($k in $defaults.Keys) { & $set $k ($Settings[$k] ?? $defaults[$k]) }
+    foreach ($k in $defaults.Keys) { & $set $k $(if ([string]::IsNullOrWhiteSpace("$($Settings[$k])")) { $defaults[$k] } else { $Settings[$k] }) }
 
     # $settings / $environmentSettings: what the helper scripts read ($settings.MigrationLogs etc.). Secrets stay encrypted.
     $copy = @{}
