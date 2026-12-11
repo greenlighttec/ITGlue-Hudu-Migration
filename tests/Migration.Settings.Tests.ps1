@@ -56,6 +56,16 @@ Describe 'Settings resolution' {
         $global:LocImportAssetLayoutName | Should -Be 'Locations'
         $global:settings.HuduAPIKey | Should -Not -Be ('h' * 24)
     }
+
+    It 'publishes custom layout names, and the defaults when they are blank' {
+        $file = Read-MigrationSettingsFile -Path $script:path
+        $file.ConImportAssetLayoutName = 'Example Contacts'; $file.LocImportAssetLayoutName = ' '
+        Save-MigrationSettingsFile -Settings $file -Path $script:path
+        Publish-MigrationSettings -Settings (Resolve-MigrationSettings -Path $script:path -NonInteractive)
+        $global:ConImportAssetLayoutName | Should -Be 'Example Contacts'
+        $global:LocImportAssetLayoutName | Should -Be 'Locations'
+        $global:ConfigMigrationName | Should -Be 'Configurations'
+    }
 }
 
 Describe 'Export check' {

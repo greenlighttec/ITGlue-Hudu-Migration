@@ -63,6 +63,9 @@ migration: no environment variables, no settings scripts, no command-line option
 |---|---|---|---|---|
 | `ConPromptPrefix` | String |  | always | Prefix for configuration layout names (e.g. ITGlue-), or blank. |
 | `FAPromptPrefix` | String |  | always | Prefix for flexible asset layout names (e.g. ITGlue-), or blank. |
+| `ConImportAssetLayoutName` | String | People | when it applies | Hudu asset layout name for contacts (an existing layout with this name is used). |
+| `LocImportAssetLayoutName` | String | Locations | when it applies | Hudu asset layout name for locations (an existing layout with this name is used). |
+| `ConfigMigrationName` | String | Configurations | when it applies | Hudu asset layout name for configurations (the configuration prefix is added in front). |
 | `IncludeITGlueID` | Bool | true | always | Add ITGlue ID / URL fields to Locations, Configurations and Contacts layouts (needed to match them on re-runs). |
 | `LayoutCollisionPolicy` | Choice: Stop / Merge | Stop | always | When a Hudu layout with the target name already exists: Stop before migrating, or Merge (add missing fields, never remove). |
 | `skipIntegratorLayouts` | Bool | false | always | Skip integrator layouts ("(auto)", "(Liongard)"). |
