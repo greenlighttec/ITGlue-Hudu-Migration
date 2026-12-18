@@ -37,7 +37,8 @@ function Test-DateAfter {
 function Get-CoercedDate {
     param(
         [Parameter(Mandatory)]
-        [object]$InputDate,  # allow string or [datetime]
+        [AllowNull()][AllowEmptyString()]
+        [object]$InputDate,  # allow string or [datetime]; null/blank returns $null
 
         [datetime]$Cutoff = [datetime]'1000-01-01',
 
