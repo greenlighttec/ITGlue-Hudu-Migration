@@ -37,9 +37,18 @@ function Invoke-MigrationPreflight {
     $ctx = Get-MigrationContext
     if (-not $global:MigrationPreflightPassed) {
         Write-Host "Checking API key scopes" -ForegroundColor DarkCyan
-        if ($true -ne (Test-ITGlueAPIKeyPasswordScope) -or $true -ne (Test-HuduAPIKeyScope)) {
-            Write-Host "The IT Glue and Hudu API keys both need password access. Update the key scopes (menu: Change settings > Connections for new keys)." -ForegroundColor Red
+        if ($true -ne (Test-HuduAPIKeyScope)) {
+            Write-Host "The Hudu API key needs password access. Update the key scope (menu: Change settings > Connections for a new key)." -ForegroundColor Red
             return $false
+        }
+        if ($true -ne (Test-ITGlueAPIKeyPasswordScope)) {
+            # Password values come from the export's passwords.csv; the IT Glue API is only a fallback for passwords missing from it.
+            if (Test-Path -LiteralPath (Join-Path $ctx.Settings['ITGLueExportPath'] 'passwords.csv')) {
+                Write-Host "The IT Glue API key has no password access. Password values will come from passwords.csv only; passwords missing from it will have no value." -ForegroundColor Yellow
+            } else {
+                Write-Host "The IT Glue API key has no password access and the export has no passwords.csv, so there is no source for password values. Re-export with passwords, or give the key password access." -ForegroundColor Red
+                return $false
+            }
         }
         $disk = Test-ITGlueExportDiskSpace -ExportPath $ctx.Settings['ITGLueExportPath'] -TargetPath $ctx.LogsPath -BufferPercent 15 -Detailed
         Write-Host $disk.Message -ForegroundColor $(if ($disk.Success) { 'Green' } else { 'Red' })

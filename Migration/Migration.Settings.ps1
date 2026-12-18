@@ -32,7 +32,7 @@ function Get-MigrationSettingsSchema {
         New-MigrationSettingDef -Name ITGCustomDomains -Section 'Connections' -Advanced -Prompt 'Other IT Glue hostnames to rewrite links for, comma separated (custom branded domains), or blank'
         New-MigrationSettingDef -Name ITGAPIEndpoint -Section 'Connections' -Type Choice -Required -Choices @('https://api.itglue.com', 'https://api.eu.itglue.com', 'https://api.au.itglue.com') -Default 'https://api.itglue.com' `
             -Variables @('ITGAPIEndpoint', 'ITGBaseURI') -Prompt 'IT Glue API endpoint for your region'
-        New-MigrationSettingDef -Name ITGKey -Section 'Connections' -Type Secret -Required -Prompt 'IT Glue API key (must have Password Access enabled)' `
+        New-MigrationSettingDef -Name ITGKey -Section 'Connections' -Type Secret -Required -Prompt 'IT Glue API key (password access only needed for passwords missing from passwords.csv)' `
             -Validate { "$($args[0])".Length -in 100..105 } -Help 'IT Glue API keys are 101-104 characters.'
 
         New-MigrationSettingDef -Name ITGLueExportPath -Section 'Files' -Type Path -Required -Prompt 'Folder of the extracted IT Glue export (contains organizations.csv, documents.csv, passwords.csv)' `
