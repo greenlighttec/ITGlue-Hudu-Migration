@@ -223,8 +223,9 @@ function Update-MigratedArticleContent {
 function Invoke-StageArticleContent {
     param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)]$Result)
     if (-not $IsWindows) { throw "Article content needs Windows (it uses the HTMLFile COM object to parse the export HTML)." }
-    $articles = Get-MigrationState -Name Articles
-    if (@($articles).Count -eq 0) { $articles = Get-MigrationState -Name ArticleBase -Required }
+    # Every stub (ArticleBase.json), with the content status from earlier ArticleContent runs (Articles.json) where it exists.
+    $base = Get-MigrationState -Name ArticleBase -Required -Reload
+    $articles = Merge-MigrationRecords -Existing $base -Updates (Get-MigrationState -Name Articles -Reload)
     $global:ImageMap = $global:ImageMap ?? @{}
     $global:Attachfiles = Get-ChildItem (Join-Path $Context.Settings['ITGLueExportPath'] 'attachments\documents') -Recurse -ErrorAction SilentlyContinue
     $Attachfiles = $global:Attachfiles

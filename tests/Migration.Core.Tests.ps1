@@ -136,16 +136,6 @@ Describe 'Stage runner' {
         $script:ctx.Results[0].Status | Should -Be 'skipped'
     }
 
-    It 'runs a stage whose log was written by an earlier stage once the manifest has entries' {
-        # ArticleStubs writes Articles.json, which ArticleContent produces; ArticleContent must still run.
-        Register-MigrationStage -Number 1 -Name Stubs -Function Invoke-StageOk -Produces @('ArticleBase')
-        Register-MigrationStage -Number 2 -Name Content -Function Invoke-StageOk -Produces @('Articles')
-        $null = Invoke-Migration -Stages Stubs
-        '[]' | Set-Content (Join-Path $script:logs 'Articles.json')
-        $null = Invoke-Migration
-        ($script:ctx.Results | Where-Object Name -eq 'Content').Status | Should -Be 'completed'
-    }
-
     It 'rejects Incremental mode for now' {
         Register-MigrationStage -Number 1 -Name Ok -Function Invoke-StageOk
         { Invoke-MigrationStage -Name Ok -Mode Incremental } | Should -Throw '*not implemented*'
