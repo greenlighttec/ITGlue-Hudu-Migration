@@ -201,7 +201,7 @@ function Invoke-MigrationSetup {
     Write-Host ""
     Write-Host "IT Glue -> Hudu migration setup" -ForegroundColor Cyan
     Write-Host "Answers are saved to $Path. Secrets are stored encrypted for this user and machine and never printed." -ForegroundColor DarkGray
-    $section = $null
+    $shownSection = $null
     foreach ($def in Get-MigrationSettingsSchema) {
         if ($Section -and $def.Section -ne $Section) { continue }
         if ($def.AskWhen -and -not (& $def.AskWhen $Settings)) { continue }
@@ -209,7 +209,7 @@ function Invoke-MigrationSetup {
             if (-not $Settings.ContainsKey($def.Name) -and $null -ne $def.Default) { $Settings[$def.Name] = $def.Default }
             continue
         }
-        if ($def.Section -ne $section) { $section = $def.Section; Write-Host ""; Write-Host "-- $section --" -ForegroundColor Yellow }
+        if ($def.Section -ne $shownSection) { $shownSection = $def.Section; Write-Host ""; Write-Host "-- $shownSection --" -ForegroundColor Yellow }
         $Settings[$def.Name] = Read-SettingFromUser -Def $def -Current $Settings[$def.Name]
     }
     if ([string]::IsNullOrWhiteSpace("$($Settings['MigrationLogs'])")) {
