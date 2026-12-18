@@ -59,6 +59,8 @@ function Get-MigrationSettingsSchema {
         New-MigrationSettingDef -Name importPasswordFolders -Section 'What to migrate' -Type Bool -Default $false -Prompt 'Password folders (needs an IT Glue JWT at run time)'
         New-MigrationSettingDef -Name GlobalPasswordFolderMode -Section 'What to migrate' -Type Bool -Default $true -AskWhen { $true -eq $args[0]['importPasswordFolders'] } -Prompt 'Create password folders globally (No = per company)'
         New-MigrationSettingDef -Name companyPasswordFolderAttributionMove -Section 'What to migrate' -Type Bool -Default $true -AskWhen { $true -eq $args[0]['importPasswordFolders'] -and $true -eq $args[0]['GlobalPasswordFolderMode'] } -Prompt 'Move folders whose passwords all belong to one company into that company'
+        New-MigrationSettingDef -Name FolderNamingMode -Section 'What to migrate' -Type Choice -Choices @('Name Based on Full Path with Delimiter', 'Name Based on Root-Level-Directory', 'Name Based on Current/Leaf-Level Directory') `
+            -Default 'Name Based on Full Path with Delimiter' -AskWhen { $true -eq $args[0]['importPasswordFolders'] } -Prompt 'Hudu has one folder level; name nested IT Glue password folders by'
         New-MigrationSettingDef -Name importChecklists -Section 'What to migrate' -Type Bool -Default $false -Prompt 'Checklists (needs an IT Glue JWT at run time)'
 
         New-MigrationSettingDef -Name ConPromptPrefix -Section 'Naming' -Variables @('ConfigurationPrefix') -Prompt 'Prefix for configuration layout names (e.g. ITGlue-), or blank'
