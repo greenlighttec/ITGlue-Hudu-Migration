@@ -6,6 +6,7 @@ function Update-MigratedArticleContent {
     param([Parameter(Mandatory)]$Article, [switch]$ReturnHtml)
     $page_out = ''
     $imagePath = $null
+    $imageUploadFailed = $false
 	    
     # Check for attachments
     $attachdir = $Attachfiles | Where-Object { $_.PSIsContainer -eq $true -and $_.Name -match $Article.ITGID }
@@ -113,6 +114,7 @@ function Update-MigratedArticleContent {
                             }
                             Write-ErrorObjectsToFile -ErrorObject $ManualLog -name "image-upload-err-$($imageInfo.basename)"
                             $null = $ManualActions.add($ManualLog)
+                            $imageUploadFailed = $true
                             continue
                         }
                         try {                                    
@@ -145,6 +147,7 @@ function Update-MigratedArticleContent {
                             }
                             Write-ErrorObjectsToFile -ErrorObject $ManualLog -name "image-err-$($imageInfo.basename)"
                             $null = $ManualActions.add($ManualLog)
+                            $imageUploadFailed = $true
                         }
                     } else {
             # image not detected by imagemagick
@@ -215,6 +218,12 @@ function Update-MigratedArticleContent {
         Write-Host "$($Article.name): writing the article body to Hudu failed (article $($Article.HuduID)). Hudu's reason is in the HuduAPI error log (files named _api_v1_articles_...)." -ForegroundColor Red
         return
     }
+    # The body is written either way; an article with an image Hudu did not accept is kept for menu option 3.
+    if ($imageUploadFailed) {
+        $Article.Imported = 'Content-Images-Failed'
+        Write-Host "$($Article.name): body written, but one or more images were not uploaded; menu option 3 redoes this article." -ForegroundColor Yellow
+        return
+    }
     Write-Host "$($Article.name) completed" -ForegroundColor Green
 		
     $Article.Imported = "Created-By-Script"
@@ -232,11 +241,20 @@ function Invoke-StageArticleContent {
 
     $todo = @($articles | Where-Object { Get-HuduIdFromRecord $_ })
     $todo = @((Select-MigrationItems -Context $Context -Items @($todo | ForEach-Object { [pscustomobject]@{ id = $_.ITGID; Record = $_; attributes = [pscustomobject]@{ 'organization-id' = $_.Company.ITGID } } })) | ForEach-Object { $_.Record })
-    $todo = @($todo | Where-Object { if ($Context.Mode -eq 'Repair') { $_.Imported -in @('Content-Failed', 'Stub-Created') } else { $_.Imported -ne 'Created-By-Script' } })
+    # Repair: failed bodies and bodies with failed images. Explicit item IDs (menu option 2): those articles, even if done.
+    $todo = @($todo | Where-Object {
+        if ($Context.Mode -eq 'Repair') { $_.Imported -in @('Content-Failed', 'Content-Images-Failed', 'Stub-Created') }
+        elseif ($Context.Filter.ITGIds.Count -gt 0) { $true }
+        else { $_.Imported -ne 'Created-By-Script' }
+    })
     Write-Host "Article bodies to write: $($todo.Count)" -ForegroundColor Cyan
     foreach ($article in $todo) {
         try { Update-MigratedArticleContent -Article $article } catch { $article.Imported = 'Content-Failed'; Write-Host "  $($article.Name): $($_.Exception.Message)" -ForegroundColor Red }
         if ($article.Imported -eq 'Created-By-Script') { Add-StageCount $Result Updated }
+        elseif ($article.Imported -eq 'Content-Images-Failed') {
+            Add-StageCount $Result Failed
+            Add-MigrationManualAction -Type 'Article - images failed' -Name $article.Name -Company $article.Company.CompanyName -HuduID $article.HuduID -Notes 'Body written; one or more images were not accepted by Hudu (see the Article - Image entries)' -Action 'Fix the upload limit in Hudu, then use menu option 3 (Fix failed items)' -HuduUrl $article.HuduObject.url -Result $Result
+        }
         else {
             Add-StageCount $Result Failed
             Add-MigrationManualAction -Type 'Article - content failed' -Name $article.Name -Company $article.Company.CompanyName -HuduID $article.HuduID -Notes 'Article body could not be written' -Action 'Use menu option 3 (Fix failed items)' -HuduUrl $article.HuduObject.url -Result $Result
