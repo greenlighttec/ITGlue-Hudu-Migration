@@ -51,10 +51,13 @@ function Invoke-StageCompanies {
     $internalName = "$($Context.Settings['InternalCompany'])"
 
     # Unique names over the whole scope (stable across filtered runs): the 2nd "Acme" becomes "Acme-1", etc.
+    # Names are compared after normalizing (HTML entities, non-breaking/repeated spaces, trim, case), because Hudu
+    # treats "KCBS TV" and "KCBS TV " as the same name; comparing raw strings let those through to a create that fails.
     $nameSeen = @{}; $uniqueName = @{}
     foreach ($c in ($scoped | Sort-Object { [int64]"$($_.id)" })) {
-        $n = "$($c.attributes.name)"
-        if ($nameSeen.ContainsKey($n)) { $nameSeen[$n]++; $uniqueName["$($c.id)"] = "$n-$($nameSeen[$n])" } else { $nameSeen[$n] = 0; $uniqueName["$($c.id)"] = $n }
+        $n = ([System.Net.WebUtility]::HtmlDecode("$($c.attributes.name)") -replace '[\s\u00A0]+', ' ').Trim()
+        $key = $n.ToLowerInvariant()
+        if ($nameSeen.ContainsKey($key)) { $nameSeen[$key]++; $uniqueName["$($c.id)"] = "$n-$($nameSeen[$key])" } else { $nameSeen[$key] = 0; $uniqueName["$($c.id)"] = $n }
     }
 
     $toProcess = Select-MigrationItems -Context $Context -Items $scoped -IsCompany
@@ -68,12 +71,6 @@ function Invoke-StageCompanies {
         if ($merge -and "$($itg.attributes.'organization-type-name')" -in $merge.Types) { $hudu = $merge.TargetCompany }
         if (-not $hudu -and (Get-HuduIdFromRecord $prev)) { $hudu = $huduCompanies | Where-Object { "$($_.id)" -eq "$(Get-HuduIdFromRecord $prev)" } | Select-Object -First 1 }
         if (-not $hudu) { $hudu = $huduCompanies | Where-Object { $_.name -eq $name } | Select-Object -First 1 }
-        if (-not $hudu) {
-            # Ask Hudu directly before creating: the bulk list can miss a company (paging, '&' encoding, spacing).
-            $norm = { param($s) ([System.Net.WebUtility]::HtmlDecode("$s") -replace '\s+', ' ').Trim() }
-            $hudu = @(Get-HuduCompanies -Name $name) | Where-Object { (& $norm $_.name) -eq (& $norm $name) } | Select-Object -First 1
-            if ($hudu) { Write-Host "Matched by Hudu name lookup: $name (id $($hudu.id))" -ForegroundColor DarkYellow; $huduCompanies += $hudu }
-        }
         $imported = if ($hudu) { if ($prev -and $prev.Imported -eq 'Created-By-Script') { 'Created-By-Script' } else { 'Pre-Existing' } } else { '' }
 
         if (-not $hudu -and $true -eq $Context.Settings['ImportCompanies']) {
