@@ -26,8 +26,12 @@ if (-not ($FirstTimeLoad -eq 1)) {
 
 # Attachments Path
 $AttachmentsPath = (Join-Path -Path $ITGLueExportPath -ChildPath "attachments")
-$AttachmentUrlMap = $AttachmentUrlMap ?? @{}
-$ITGlueAttachmentCache = @{}
+# The functions below use $script: scope. When this file is dot-sourced inside a function (the migration runtime does),
+# plain assignments land in that function's scope, so set the $script: copies explicitly; the plain names point at the same objects.
+$script:AttachmentUrlMap = $script:AttachmentUrlMap ?? $AttachmentUrlMap ?? @{}
+$AttachmentUrlMap = $script:AttachmentUrlMap
+$script:ITGlueAttachmentCache = @{}
+$ITGlueAttachmentCache = $script:ITGlueAttachmentCache
 
 ###################### Initial Setup and Confirmations ###############################
 Write-Host "##################################################################" -ForegroundColor Yellow
