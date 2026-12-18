@@ -1,7 +1,7 @@
 # Interactive menu: the one way to drive the migration. Everything is chosen here or in setup; there are no
 # command-line switches beyond -Unattended (scheduled runs).
 
-$global:MigrationFailedStatuses = @('Create-Failed', 'Update-Failed', 'Preparation-Failed', 'Content-Failed', 'First Pass', 'Ambiguous', 'Asset-Field-Not-Migrated')
+$global:MigrationFailedStatuses = @('Create-Failed', 'Update-Failed', 'Preparation-Failed', 'Content-Failed', 'Content-Images-Failed', 'First Pass', 'Ambiguous', 'Asset-Field-Not-Migrated')
 
 #region Prompt helpers
 function Read-MenuNumber {
