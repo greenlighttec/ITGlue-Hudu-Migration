@@ -42,10 +42,8 @@ function Invoke-StageArticleStubs {
         }
     }
     $base = Merge-MigrationRecords -Existing $previous -Updates $records
+    # Only ArticleBase.json. Articles.json belongs to ArticleContent; writing it here made the runner treat ArticleContent as done.
     Save-MigrationState -Name ArticleBase -Value $base
-    # Articles.json (used by ArticleContent and link rewriting) = every stub, with content status kept where it exists.
-    $withContent = Get-MigrationState -Name Articles -Reload
-    Save-MigrationState -Name Articles -Value (Merge-MigrationRecords -Existing $base -Updates $withContent)
 }
 
 Register-MigrationStage -Number 80 -Name ArticleStubs -Function Invoke-StageArticleStubs -Requires @('Companies') -Produces @('ArticleBase') -EnabledSetting ImportArticles -Description 'Create article stubs from IT Glue documents'
