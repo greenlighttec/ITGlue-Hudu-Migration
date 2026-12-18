@@ -293,6 +293,10 @@ function Test-MigrationStageCompleted {
     $manifest = Get-MigrationManifest -Context $Context
     $entry = $manifest.stages[$Stage.Name]
     if ($entry) { return ($entry.status -in @('completed', 'completed_with_errors') -and -not $entry.filtered -and $entry.mode -ne 'Repair') }
+    # The log-file fallback is only for migrations the previous script started (no stage in the manifest yet).
+    # Once this runtime has recorded any stage, a log file can come from an earlier stage (ArticleStubs writes
+    # Articles.json, which ArticleContent produces) and must not mark a stage that never ran as completed.
+    if ($manifest.stages -and $manifest.stages.Count -gt 0) { return $false }
     foreach ($p in $Stage.Produces) {
         $path = Get-MigrationStatePath -Name $p -Context $Context
         if (Test-Path -LiteralPath $path) { return $true }
