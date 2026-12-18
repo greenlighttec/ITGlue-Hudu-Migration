@@ -55,6 +55,7 @@ migration: no environment variables, no settings scripts, no command-line option
 | `importPasswordFolders` | Bool | false | always | Password folders (needs an IT Glue JWT at run time). |
 | `GlobalPasswordFolderMode` | Bool | true | when it applies | Create password folders globally (No = per company). |
 | `companyPasswordFolderAttributionMove` | Bool | true | when it applies | Move folders whose passwords all belong to one company into that company. |
+| `FolderNamingMode` | Choice: Name Based on Full Path with Delimiter / Name Based on Root-Level-Directory / Name Based on Current/Leaf-Level Directory | Name Based on Full Path with Delimiter | when it applies | Hudu has one folder level; name nested IT Glue password folders by. |
 | `importChecklists` | Bool | false | always | Checklists (needs an IT Glue JWT at run time). |
 
 ## Naming
