@@ -32,7 +32,7 @@ function Set-ReleaseArtifact {
 }
 function Get-ReleaseArtifact {
     $artifact = (Get-ChildItem -Path "." -Recurse -Directory "artifacts" | Select-Object -First 1 | Get-ChildItem -Filter "*.txt" | Select-Object -First 1)
-    if (-not $(test-path $artifact.FullName)) {
+    if (-not $artifact -or -not $(test-path $artifact.FullName)) {
         return $null
     }
     return "$(Get-Content -Path $artifact.FullName)"
