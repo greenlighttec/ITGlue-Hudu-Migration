@@ -68,6 +68,12 @@ function Invoke-StageCompanies {
         if ($merge -and "$($itg.attributes.'organization-type-name')" -in $merge.Types) { $hudu = $merge.TargetCompany }
         if (-not $hudu -and (Get-HuduIdFromRecord $prev)) { $hudu = $huduCompanies | Where-Object { "$($_.id)" -eq "$(Get-HuduIdFromRecord $prev)" } | Select-Object -First 1 }
         if (-not $hudu) { $hudu = $huduCompanies | Where-Object { $_.name -eq $name } | Select-Object -First 1 }
+        if (-not $hudu) {
+            # Ask Hudu directly before creating: the bulk list can miss a company (paging, '&' encoding, spacing).
+            $norm = { param($s) ([System.Net.WebUtility]::HtmlDecode("$s") -replace '\s+', ' ').Trim() }
+            $hudu = @(Get-HuduCompanies -Name $name) | Where-Object { (& $norm $_.name) -eq (& $norm $name) } | Select-Object -First 1
+            if ($hudu) { Write-Host "Matched by Hudu name lookup: $name (id $($hudu.id))" -ForegroundColor DarkYellow; $huduCompanies += $hudu }
+        }
         $imported = if ($hudu) { if ($prev -and $prev.Imported -eq 'Created-By-Script') { 'Created-By-Script' } else { 'Pre-Existing' } } else { '' }
 
         if (-not $hudu -and $true -eq $Context.Settings['ImportCompanies']) {
@@ -87,9 +93,11 @@ function Invoke-StageCompanies {
             }
             try { $hudu = (New-HuduCompany @splat -ErrorAction Stop).company } catch { $hudu = $null; $err = $_.Exception.Message }
             if ($hudu -and $hudu.id) {
+                Write-Host "Created company: $name (id $($hudu.id))"
                 $imported = 'Created-By-Script'; Add-StageCount $Result Created
                 $huduCompanies += $hudu
             } else {
+                Write-Host "FAILED to create company: [$name] (IT Glue id $($itg.id))" -ForegroundColor Red
                 Add-StageCount $Result Failed
                 Add-MigrationManualAction -Type 'Company - create failed' -Name $name -Notes ($err ?? 'Hudu returned no company') -Action 'Fix the cause and use menu option 3 (Fix failed items)' -ITGUrl $itg.attributes.'resource-url' -Result $Result
                 $imported = 'Create-Failed'; $hudu = $null
