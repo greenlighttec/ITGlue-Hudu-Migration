@@ -53,11 +53,17 @@ function Invoke-StageCompanies {
     # Unique names over the whole scope (stable across filtered runs): the 2nd "Acme" becomes "Acme-1", etc.
     # Names are compared after normalizing (HTML entities, non-breaking/repeated spaces, trim, case), because Hudu
     # treats "KCBS TV" and "KCBS TV " as the same name; comparing raw strings let those through to a create that fails.
+    # A generated "-N" name must also not equal a real IT Glue name (e.g. an org already called "POS Credit Corporation-2").
+    $normName = { param($s) ([System.Net.WebUtility]::HtmlDecode("$s") -replace '[\s\u00A0]+', ' ').Trim() }
+    $taken = @{}; foreach ($c in $all) { $taken[(& $normName $c.attributes.name).ToLowerInvariant()] = $true }
     $nameSeen = @{}; $uniqueName = @{}
     foreach ($c in ($scoped | Sort-Object { [int64]"$($_.id)" })) {
-        $n = ([System.Net.WebUtility]::HtmlDecode("$($c.attributes.name)") -replace '[\s\u00A0]+', ' ').Trim()
+        $n = & $normName $c.attributes.name
         $key = $n.ToLowerInvariant()
-        if ($nameSeen.ContainsKey($key)) { $nameSeen[$key]++; $uniqueName["$($c.id)"] = "$n-$($nameSeen[$key])" } else { $nameSeen[$key] = 0; $uniqueName["$($c.id)"] = $n }
+        if (-not $nameSeen.ContainsKey($key)) { $nameSeen[$key] = 0; $uniqueName["$($c.id)"] = $n; continue }
+        do { $nameSeen[$key]++; $candidate = "$n-$($nameSeen[$key])" } while ($taken.ContainsKey($candidate.ToLowerInvariant()))
+        $taken[$candidate.ToLowerInvariant()] = $true
+        $uniqueName["$($c.id)"] = $candidate
     }
 
     $toProcess = Select-MigrationItems -Context $Context -Items $scoped -IsCompany
