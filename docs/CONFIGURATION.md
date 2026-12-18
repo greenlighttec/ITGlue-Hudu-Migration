@@ -18,7 +18,7 @@ migration: no environment variables, no settings scripts, no command-line option
 | `ITGURL` | Url |  | always | IT Glue URL (e.g. https://your-company.itglue.com). **Required.** |
 | `ITGCustomDomains` | String |  | Everything / advanced | Other IT Glue hostnames to rewrite links for, comma separated (custom branded domains), or blank. |
 | `ITGAPIEndpoint` | Choice: https://api.itglue.com / https://api.eu.itglue.com / https://api.au.itglue.com | https://api.itglue.com | always | IT Glue API endpoint for your region. **Required.** |
-| `ITGKey` | Secret |  | always | IT Glue API key (must have Password Access enabled). **Required.** |
+| `ITGKey` | Secret |  | always | IT Glue API key (password access only needed for passwords missing from passwords.csv). **Required.** |
 
 ## Files
 
