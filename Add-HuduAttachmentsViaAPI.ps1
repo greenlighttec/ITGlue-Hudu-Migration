@@ -284,6 +284,18 @@ param(
 )
     $HuduUpload = @()
 
+    # Guard against duplicates: index what is already uploaded in Hudu (type|record id|file name), once per session.
+    # A file already on the same record is reused (its url still goes into the attachment url map) instead of uploaded again.
+    if ($null -eq $script:ExistingHuduUploads) {
+        $script:ExistingHuduUploads = @{}
+        foreach ($u in @(Get-HuduUploads)) {
+            if (-not $u.id) { continue }
+            $k = "$($u.uploadable_type)|$($u.uploadable_id)|$($u.name)".ToLowerInvariant()
+            if (-not $script:ExistingHuduUploads.ContainsKey($k)) { $script:ExistingHuduUploads[$k] = $u }
+        }
+        Write-Host "Uploads already in Hudu: $($script:ExistingHuduUploads.Count)" -ForegroundColor DarkGray
+    }
+
     # Grab existing attachments.
     ##### Commenting out, no database access
     # $Query = "select uploadable_id, file_data from uploads where uploadable_type = '$UploadType'"
@@ -303,9 +315,19 @@ param(
                     Write-Host "Skipping $($FoundFile.name) because its already uploaded as an attachment" -ForegroundColor Yellow
                     continue
                 } #>
-                Write-Host "Pushing $($FoundFile.name) to Hudu $($UploadType) $($FoundAsset.name) - $($FoundAsset.HuduID)" -ForegroundColor Blue
+                $HuduUpload = $null
+                $UploadKey = "$UploadType|$($FoundAsset.HuduID)|$($FoundFile.Name)".ToLowerInvariant()
+                $ExistingUpload = $script:ExistingHuduUploads[$UploadKey]
                 try {
-                    $HuduUpload = New-HuduUpload -FilePath $FoundFile.fullname -uploadable_id $FoundAsset.HuduID -uploadable_type $UploadType
+                    if ($ExistingUpload) {
+                        Write-Host "Already in Hudu, reusing upload $($ExistingUpload.id): $($FoundFile.name) on $($UploadType) $($FoundAsset.name) - $($FoundAsset.HuduID)" -ForegroundColor DarkGray
+                        $HuduUpload = $ExistingUpload
+                    } else {
+                        Write-Host "Pushing $($FoundFile.name) to Hudu $($UploadType) $($FoundAsset.name) - $($FoundAsset.HuduID)" -ForegroundColor Blue
+                        $HuduUpload = New-HuduUpload -FilePath $FoundFile.fullname -uploadable_id $FoundAsset.HuduID -uploadable_type $UploadType
+                        if (-not $HuduUpload) { throw "Hudu returned no upload (see the HuduAPI error log)." }
+                        $script:ExistingHuduUploads[$UploadKey] = ($HuduUpload.upload ?? $HuduUpload)
+                    }
                     $FullHuduUploadUrl = Resolve-HuduUploadUrl -Upload $HuduUpload
                     $OriginalAttachmentUrl = Get-OriginalAttachmentUrl -FoundFile $FoundFile -FoundAsset $FoundAsset
                     $ITGlueAttachment = Find-ITGlueAttachmentForFile -FoundFile $FoundFile -FoundAsset $FoundAsset -UploadType $UploadType
@@ -320,15 +342,17 @@ param(
                         Uploadable_ID = $FoundAsset.HuduID
                         Uploadable_Type = $UploadType
                         FilePath  = $FoundFile.fullname
-                        status  = "Uploaded Successfully"
+                        HuduUploadID = ($HuduUpload.upload ?? $HuduUpload).id
+                        status  = $(if ($ExistingUpload) { "Already Uploaded" } else { "Uploaded Successfully" })
                     }
                 }
                 catch {
                 Write-Error ('Insert exception: {0}' -f $_.Exception.Message)
                 [PSCustomObject]@{
-                    FileHref  = "/file/$UploadIndex"
-                    ArticleId = $ArticleId
-                    FileData  = $UploadData
+                    Uploadable_ID   = $FoundAsset.HuduID
+                    Uploadable_Type = $UploadType
+                    FilePath        = $FoundFile.fullname
+                    HuduUploadID    = ($HuduUpload.upload ?? $HuduUpload).id
                     status  = "FAILED: $($_.Exception.Message)"
                     }
                 }

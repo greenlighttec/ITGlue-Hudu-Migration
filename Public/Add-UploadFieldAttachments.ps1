@@ -201,7 +201,16 @@ foreach ($UploadAsset in $MatchedAssets | Where-Object { $_.HuduID -and $_.HuduI
         write-host "Matched '$filename' to '$($match.File.FullName)' with score $($match.Score) for asset ID $($UploadAsset.HuduID)"
 
         $matchedFile = $match.File
-        $newUpload = $null; $newUpload = New-HuduUpload -uploadable_id $UploadAsset.HuduID -filePath $matchedFile.FullName -uploadable_type "Asset"; $newUpload = $newUpload.upload ?? $newUpload;
+        # Reuse a file already uploaded to this asset (index built by Add-HuduAttachmentsViaAPI.ps1) instead of uploading it again.
+        $uploadKey = "Asset|$($UploadAsset.HuduID)|$($matchedFile.Name)".ToLowerInvariant()
+        $newUpload = $null
+        if ($script:ExistingHuduUploads -and $script:ExistingHuduUploads.ContainsKey($uploadKey)) {
+            $newUpload = $script:ExistingHuduUploads[$uploadKey]
+            write-host "Already in Hudu, reusing upload $($newUpload.id) for '$filename' on asset ID $($UploadAsset.HuduID)"
+        } else {
+            $newUpload = New-HuduUpload -uploadable_id $UploadAsset.HuduID -filePath $matchedFile.FullName -uploadable_type "Asset"; $newUpload = $newUpload.upload ?? $newUpload;
+            if ($newUpload -and $script:ExistingHuduUploads) { $script:ExistingHuduUploads[$uploadKey] = $newUpload }
+        }
         if ($null -eq $newUpload) {
             Write-Warning "Failed to create upload for '$filename' at '$($matchedFile.FullName)' for asset ID $($UploadAsset.HuduID)"
             $UnresolvedUploadFields["$($UploadAsset.HuduID):$name"] = @{
