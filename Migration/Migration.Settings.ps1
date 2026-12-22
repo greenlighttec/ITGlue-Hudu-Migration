@@ -61,6 +61,7 @@ function Get-MigrationSettingsSchema {
         New-MigrationSettingDef -Name companyPasswordFolderAttributionMove -Section 'What to migrate' -Type Bool -Default $true -AskWhen { $true -eq $args[0]['importPasswordFolders'] -and $true -eq $args[0]['GlobalPasswordFolderMode'] } -Prompt 'Move folders whose passwords all belong to one company into that company'
         New-MigrationSettingDef -Name FolderNamingMode -Section 'What to migrate' -Type Choice -Choices @('Name Based on Full Path with Delimiter', 'Name Based on Root-Level-Directory', 'Name Based on Current/Leaf-Level Directory') `
             -Default 'Name Based on Full Path with Delimiter' -AskWhen { $true -eq $args[0]['importPasswordFolders'] } -Prompt 'Hudu has one folder level; name nested IT Glue password folders by'
+        New-MigrationSettingDef -Name ImportSslCertificates -Section 'What to migrate' -Type Bool -Default $true -Prompt 'SSL certificates from the export CSV, into the HuduCertificateBot layout (skipped when the export has no SSL CSV)'
         New-MigrationSettingDef -Name importChecklists -Section 'What to migrate' -Type Bool -Default $false -Prompt 'Checklists (needs an IT Glue JWT at run time)'
 
         New-MigrationSettingDef -Name ConPromptPrefix -Section 'Naming' -Variables @('ConfigurationPrefix') -Prompt 'Prefix for configuration layout names (e.g. ITGlue-), or blank'
@@ -74,6 +75,10 @@ function Get-MigrationSettingsSchema {
         New-MigrationSettingDef -Name IncludeITGlueID -Section 'Naming' -Type Bool -Default $true -Prompt 'Add ITGlue ID / URL fields to Locations, Configurations and Contacts layouts (needed to match them on re-runs)'
         New-MigrationSettingDef -Name LayoutCollisionPolicy -Section 'Naming' -Type Choice -Choices @('Stop', 'Merge') -Default 'Stop' `
             -Prompt 'When a Hudu layout with the target name already exists: Stop before migrating, or Merge (add missing fields, never remove)'
+        New-MigrationSettingDef -Name SslCertificatesLayoutName -Section 'Naming' -Default 'SSL Certificates' -AskWhen { $true -eq $args[0]['ImportSslCertificates'] } `
+            -Prompt 'Hudu asset layout name for SSL certificates (the layout HuduCertificateBot created)'
+        New-MigrationSettingDef -Name SslCertificatesCsv -Section 'Files' -Advanced -AskWhen { $true -eq $args[0]['ImportSslCertificates'] } `
+            -Prompt 'SSL certificates CSV in the export (blank = the one CSV whose name contains "ssl")'
         New-MigrationSettingDef -Name skipIntegratorLayouts -Section 'Naming' -Type Bool -Default $false -Prompt 'Skip integrator layouts ("(auto)", "(Liongard)")'
 
         New-MigrationSettingDef -Name ScopedMigration -Section 'Scope' -Type Bool -Default $false -Prompt 'Limit the migration to selected companies'

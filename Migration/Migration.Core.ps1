@@ -17,6 +17,7 @@ $global:MigrationStateMap = [ordered]@{
     ArticleBase       = @{ File = 'ArticleBase.json';        Variable = 'MatchedArticles' }
     Articles          = @{ File = 'Articles.json';           Variable = 'MatchedArticles' }
     Passwords         = @{ File = 'Passwords.json';          Variable = 'MatchedPasswords' }
+    SslCertificates   = @{ File = 'SslCertificates.json';    Variable = 'MatchedSslCertificates' }
     ManualActions     = @{ File = 'ManualActions.json';      Variable = 'ManualActions' }
     FailedAssetWrites = @{ File = 'FailedAssetWrites.json';  Variable = 'FailedAssetWrites' }
 }

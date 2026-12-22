@@ -134,7 +134,7 @@ In order (the menu's status table lists them the same way):
 | 90 | ArticleContent | documents on | Windows only |
 | 100 | Passwords | always | name + username matching; creates when "Passwords" is on |
 | 110 | LinkRewrite | always | |
-| 200-290 | WrapUpLayouts, Attachments, IPAM, Flags, StandaloneAttachmentArticles, PasswordFolders, Checklists, Relations, Archiving, Vault | per setting | continue on failure |
+| 200-290 | WrapUpLayouts, Attachments, IPAM, Flags, StandaloneAttachmentArticles, PasswordFolders, Checklists, SslCertificates, Relations, Archiving, Vault | per setting | continue on failure |
 
 ## Tests
 

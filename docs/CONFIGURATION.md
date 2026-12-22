@@ -26,6 +26,7 @@ migration: no environment variables, no settings scripts, no command-line option
 |---|---|---|---|---|
 | `ITGLueExportPath` | Path |  | always | Folder of the extracted IT Glue export (contains organizations.csv, documents.csv, passwords.csv). **Required.** |
 | `MigrationLogs` | Path |  | always | Folder for migration logs and progress (press Enter for the default). |
+| `SslCertificatesCsv` | String |  | Everything / advanced | SSL certificates CSV in the export (blank = the one CSV whose name contains "ssl"). |
 
 ## Knowledge base
 
@@ -56,6 +57,7 @@ migration: no environment variables, no settings scripts, no command-line option
 | `GlobalPasswordFolderMode` | Bool | true | when it applies | Create password folders globally (No = per company). |
 | `companyPasswordFolderAttributionMove` | Bool | true | when it applies | Move folders whose passwords all belong to one company into that company. |
 | `FolderNamingMode` | Choice: Name Based on Full Path with Delimiter / Name Based on Root-Level-Directory / Name Based on Current/Leaf-Level Directory | Name Based on Full Path with Delimiter | when it applies | Hudu has one folder level; name nested IT Glue password folders by. |
+| `ImportSslCertificates` | Bool | true | always | SSL certificates from the export CSV, into the HuduCertificateBot layout (skipped when the export has no SSL CSV). |
 | `importChecklists` | Bool | false | always | Checklists (needs an IT Glue JWT at run time). |
 
 ## Naming
@@ -69,6 +71,7 @@ migration: no environment variables, no settings scripts, no command-line option
 | `ConfigMigrationName` | String | Configurations | when it applies | Hudu asset layout name for configurations (the configuration prefix is added in front). |
 | `IncludeITGlueID` | Bool | true | always | Add ITGlue ID / URL fields to Locations, Configurations and Contacts layouts (needed to match them on re-runs). |
 | `LayoutCollisionPolicy` | Choice: Stop / Merge | Stop | always | When a Hudu layout with the target name already exists: Stop before migrating, or Merge (add missing fields, never remove). |
+| `SslCertificatesLayoutName` | String | SSL Certificates | when it applies | Hudu asset layout name for SSL certificates (the layout HuduCertificateBot created). |
 | `skipIntegratorLayouts` | Bool | false | always | Skip integrator layouts ("(auto)", "(Liongard)"). |
 
 ## Scope
