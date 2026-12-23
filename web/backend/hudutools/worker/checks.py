@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import math
+import os
 import shutil
 from typing import Any
 
 from . import layouts
+from .cloud import CloudError
 from .engine import Context, ItemProblem, Stage
 from .http import ApiError
 from .hudu import field_key
@@ -62,10 +64,26 @@ def run_checks(ctx: Context, stage: Stage) -> bool:
         else:
             add("companies", "Company names", "error", "IT Glue returned none of the selected organizations")
     free = shutil.disk_usage(ctx.folder).free / 1024**3
-    add("disk", "Disk space", "ok" if free > 20 else "warning" if free > 5 else "error", f"{free:.0f} GB free for the export; an export needs about twice its size")
+    guarded("storage", "Storage", lambda: _storage(ctx, add, free))
     ready = not any(r["status"] in ("error", "choice") for r in results)
     ctx.checks["ready"] = ready
     return ready
+
+
+def _storage(ctx: Context, add: Any, free: float) -> None:
+    """Writes, reads back a part and deletes, the way the export is handled later."""
+    data = os.urandom(4096)
+    try:
+        ctx.files.put("check/file", data)
+        same = ctx.files.get("check/file", 1000, 2000) == data[1000:2000]
+        ctx.files.delete("check")
+    except CloudError as exc:
+        add("storage", "Storage", "error", str(exc))
+        return
+    if not same:
+        add("storage", "Storage", "error", "Storage returned other data than was written")
+    else:
+        add("storage", "Storage", "ok" if free > 2 else "warning", "The export can be stored and read" + ("" if free > 2 else f". Only {free:.1f} GB of working space: attachments larger than that will fail"))
 
 
 def _companies(ctx: Context, add: Any) -> None:

@@ -3,11 +3,11 @@ name = "hudutools"
 version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
-  "argon2-cffi>=25.1", "cryptography>=51.0", "fastapi>=0.168", "httpx>=0.29", "lxml>=6.2", "pillow>=13.0",
-  "psycopg[binary]>=3.3", "psycopg-pool>=3.3", "pydantic>=2.14", "pyjwt>=2.15", "pyotp>=2.12", "segno>=1.6", "uvicorn>=0.58",
+  "cryptography>=51.0", "fastapi>=0.168", "httpx>=0.29", "lxml>=6.2", "pillow>=13.0",
+  "psycopg[binary]>=3.3", "psycopg-pool>=3.3", "pydantic>=2.14", "pyjwt>=2.15", "uvicorn>=0.58",
 ]
 [dependency-groups]
-dev = ["pytest>=9.2", "pytest-xdist>=3.8", "pyyaml>=6", "pip-audit>=2.10", "python-multipart>=0.0.37", "ruff>=0.12"]
+dev = ["pyotp>=2.12", "pytest>=9.2", "pytest-xdist>=3.8", "pyyaml>=6", "pip-audit>=2.10", "python-multipart>=0.0.37", "ruff>=0.12"]
 [project.scripts]
 hudutools = "hudutools.cli:main"
 [build-system]

@@ -4,7 +4,7 @@ import { Dialog, Form, Notice, Text, useApi } from "./ui";
 
 declare global { interface Window { turnstile?: { render: (el: HTMLElement, o: Json) => string; remove: (id: string) => void } } }
 
-function Captcha({ set }: { set: (token: string) => void }) {
+export function Captcha({ set }: { set: (token: string) => void }) {
   const { data } = useApi("/auth/config");
   const box = useRef<HTMLDivElement>(null);
   const key = data?.turnstile_site_key;
@@ -30,7 +30,7 @@ export function SignIn({ done, invite }: { done: (reply: Json) => void; invite?:
       session.set(reply); if (invite) location.hash = "/"; done(reply);
     }}>
       {!invite && <Text label="Email" type="email" autoComplete="username" required autoFocus value={email} set={setEmail} />}
-      <Text label="Password" type="password" autoComplete={invite ? "new-password" : "current-password"} minLength={invite ? 12 : 1} help={invite && "At least 12 characters"} required value={password} set={setPassword} />
+      <Text label="Password" type="password" autoComplete={invite ? "new-password" : "current-password"} minLength={invite ? 12 : 1} maxLength={invite ? 72 : 200} help={invite && "At least 12 characters"} required value={password} set={setPassword} />
       <Captcha set={setCaptcha} />
     </Form></div></main>;
 }
@@ -49,7 +49,7 @@ export function SecondFactor({ enrolled, done, signOut }: { enrolled: boolean; d
   useEffect(() => { if (!enrolled && !asked.current) { asked.current = true; api.post("/auth/mfa/enroll").then(setSetup, (e) => setError(e.message)); } }, [enrolled]);
   return <main className="center"><div className="card"><h1>{enrolled ? "Verify it is you" : "Set up two-step sign-in"}</h1><Notice>{error}</Notice>
     {setup && <><p>Scan this with an authenticator app, then enter the code it shows. It protects the API keys stored here.</p>
-      <img className="qr" alt="QR code for the authenticator app" src={`data:image/svg+xml,${encodeURIComponent(setup.qr_svg.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" '))}`} /><p>Or type this key: <code className="secret">{setup.secret}</code></p></>}
+      <img className="qr" alt="QR code for the authenticator app" src={`data:image/svg+xml,${encodeURIComponent(setup.qr_svg)}`} /><p>Or type this key: <code className="secret">{setup.secret}</code></p></>}
     <CodeForm done={done} /><button className="link" onClick={signOut}>Sign out</button></div></main>;
 }
 

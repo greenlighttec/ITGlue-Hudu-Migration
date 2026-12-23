@@ -22,7 +22,7 @@ def new_opaque(prefix: str) -> str:
 
 
 def digest(value: str) -> bytes:
-    """For high-entropy random tokens only; passwords use argon2."""
+    """For high-entropy random tokens only."""
     return hashlib.sha256(value.encode()).digest()
 
 
@@ -45,9 +45,10 @@ def unseal(blob: bytes, key: bytes, context: str) -> bytes:
     return AESGCM(key).decrypt(blob[:12], blob[12:], context.encode())
 
 
-def volume_key(connection_id: Any) -> bytes:
-    """Encrypts the passwords of an export on the volume of a connection. Workers get theirs with the job and never store it."""
-    return hmac.digest(_data_key(), f"volume:{connection_id}".encode(), "sha256")
+def object_key(kind: str, id: Any) -> bytes:
+    """Key for what goes to Storage: one per connection for the IT Glue data, one per run for its logs. Workers get theirs with the job
+    and never store them, so Storage holds nothing readable."""
+    return hmac.digest(_data_key(), f"{kind}:{id}".encode(), "sha256")
 
 
 def _data_key() -> bytes:

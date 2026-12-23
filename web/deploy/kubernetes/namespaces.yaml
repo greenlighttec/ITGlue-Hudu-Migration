@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hudutools
+  labels: {pod-security.kubernetes.io/enforce: restricted}
+---
+# Migrations run in a namespace of their own without any secret: whoever may create pods in a namespace can read all secrets in it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hudutools-workers
+  labels: {pod-security.kubernetes.io/enforce: restricted}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: migrations, namespace: hudutools-workers}
+spec: {hard: {pods: "50", secrets: "0", services: "0", persistentvolumeclaims: "0"}}

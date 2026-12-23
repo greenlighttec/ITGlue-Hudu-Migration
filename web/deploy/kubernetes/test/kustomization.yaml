@@ -1,0 +1,13 @@
+# Only for run.sh, which puts it next to the base: images from this machine, and the private addresses of the demo.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base, network.yaml]
+configMapGenerator:
+  - {name: settings, namespace: hudutools, behavior: merge, envs: [test.env]}
+images:
+  - {name: registry.example.com/hudutools-backend, newName: docker.io/library/hudutools-backend}
+  - {name: registry.example.com/hudutools-web, newName: docker.io/library/hudutools-web}
+# Migrations use the image of the launcher.
+replacements:
+  - source: {kind: Deployment, name: launcher, fieldPath: "spec.template.spec.containers.[name=launcher].image"}
+    targets: [{select: {kind: Deployment, name: launcher}, fieldPaths: ["spec.template.spec.containers.[name=launcher].env.[name=WORKER_IMAGE].value"]}]

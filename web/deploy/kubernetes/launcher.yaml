@@ -1,0 +1,29 @@
+# Starts one Job per migration. One copy is enough; migrations go on while it restarts.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: launcher, namespace: hudutools}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: launcher}}
+  template:
+    metadata: {labels: {app: launcher}}
+    spec:
+      enableServiceLinks: false
+      serviceAccountName: launcher
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: launcher
+          image: hudutools-backend
+          imagePullPolicy: IfNotPresent
+          command: [hudutools, launcher]
+          envFrom: [{configMapRef: {name: settings}}]
+          env: [{name: WORKER_IMAGE, value: set by kustomization.yaml}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {memory: 512Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: secrets, mountPath: /secrets, readOnly: true}, {name: cluster, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: secrets, secret: {secretName: hudutools, defaultMode: 0440, items: [{key: supabase_secret_key, path: supabase_secret_key}, {key: db_ca.crt, path: db_ca.crt}, {key: db_launcher_password, path: db_launcher_password}, {key: jwt_private.pem, path: jwt_private.pem}]}}
+        - name: cluster
+          projected: {sources: [{serviceAccountToken: {path: token, expirationSeconds: 3600}}, {configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}}]}

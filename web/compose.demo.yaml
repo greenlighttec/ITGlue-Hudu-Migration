@@ -1,9 +1,9 @@
-# Demo and test: the same stack, as a separate project, against stand-ins for IT Glue and Hudu with invented data. Use demo.sh.
+# Demo and test: the same services as a separate project, with the local Supabase of compose.supabase.yaml and stand-ins for IT Glue and
+# Hudu with invented data. Use demo.sh.
 name: hudutools-demo
 
 x-demo: &demo
   APP_ENV: development
-  PUBLIC_URL: http://127.0.0.1:8090
   ALLOW_NO_CAPTCHA: "yes"
   TURNSTILE_SITE_KEY: ""
   PRIVATE_HUDU_HOSTS: mock
@@ -14,7 +14,11 @@ services:
     image: hudutools-mock
     build: {context: ., dockerfile: backend/tests/Dockerfile}
     environment: {MOCK_EXISTING: "1", MOCK_SCALE: "${MOCK_SCALE:-5}"}
-    networks: [workers]
+    networks: [workers, out]
+  supabase: {networks: [supabase, out, workers]}
+  supabase-db: {networks: [supabase, out]}
+  migrate: {depends_on: {supabase: {condition: service_healthy}}}
   api: {environment: *demo}
+  worker-api: {environment: *demo}
   launcher: {environment: *demo}
   web: {ports: !override ["127.0.0.1:8090:8080"]}

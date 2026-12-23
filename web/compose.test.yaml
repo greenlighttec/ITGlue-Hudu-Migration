@@ -1,0 +1,6 @@
+# The local Supabase with ports on this machine, for the backend and database tests. See supabase/test.sh.
+name: hudutools-test
+services:
+  supabase-db: {ports: ["127.0.0.1:55432:5432"]}
+  supabase-auth: {environment: {GOTRUE_JWT_ISSUER: "http://127.0.0.1:55480/auth/v1", GOTRUE_RATE_LIMIT_HEADER: ""}}
+  supabase: {ports: ["127.0.0.1:55480:8000"]}

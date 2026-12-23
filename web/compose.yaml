@@ -11,7 +11,13 @@ x-backend: &backend
   <<: *hardening
   image: hudutools-backend
   environment: &env
-    DB_HOST: db
+    SUPABASE_URL: ${SUPABASE_URL}
+    SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY}
+    SUPABASE_JWT_ISSUER: ${SUPABASE_JWT_ISSUER:-}
+    DB_HOST: ${DB_HOST}
+    DB_PORT: ${DB_PORT:-5432}
+    DB_USER_SUFFIX: ${DB_USER_SUFFIX:-}
+    DB_SSLMODE: ${DB_SSLMODE:-verify-full}
     PUBLIC_URL: ${PUBLIC_URL}
     TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
     ALLOW_NO_CAPTCHA: ${ALLOW_NO_CAPTCHA:-}
@@ -20,39 +26,34 @@ x-backend: &backend
     CORS_ORIGINS: ${CORS_ORIGINS:-}
 
 services:
-  db:
-    <<: *hardening
-    image: hudutools-db
-    build: {context: ., dockerfile: db/Dockerfile}
-    tmpfs: [/tmp, "/var/run/postgresql:uid=70,mode=0775"]
-    environment:
-      POSTGRES_DB: hudutools
-      POSTGRES_PASSWORD_FILE: /run/secrets/db_owner_password
-      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
-    secrets: [db_owner_password]
-    volumes: ["db:/var/lib/postgresql"]
-    networks: [data]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d hudutools"]
-      interval: 3s
-      retries: 40
-
   migrate:
     <<: *backend
     build: {context: ., dockerfile: backend/Dockerfile}
     restart: "no"
     command: ["hudutools", "migrate"]
-    secrets: [db_owner_password, db_api_password, db_launcher_password]
-    networks: [data]
-    depends_on: {db: {condition: service_healthy}}
+    secrets: [supabase_secret_key, db_ca.crt, db_owner_password, db_api_password, db_launcher_password]
+    networks: [out]
 
   api:
     <<: *backend
-    secrets: [db_api_password, data_key, jwt_private.pem, jwt_public.pem, turnstile_secret]
-    networks: [edge, data, workers]
+    secrets: [db_ca.crt, db_api_password, data_key, jwt_private.pem, jwt_public.pem, turnstile_secret]
+    networks: [edge, out]
     depends_on: {migrate: {condition: service_completed_successfully}}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      start_period: 20s
+      start_interval: 1s
+
+  # For migration containers only: no port, and the web service cannot reach it. Holds the Supabase secret key for links to files.
+  worker-api:
+    <<: *backend
+    command: ["uvicorn", "hudutools.api.internal:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header", "--no-access-log"]
+    secrets: [supabase_secret_key, db_ca.crt, db_api_password, data_key, jwt_private.pem, jwt_public.pem]
+    networks: [out, workers]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
       start_period: 20s
       start_interval: 1s
@@ -66,7 +67,7 @@ services:
     networks: [edge]
     depends_on: {api: {condition: service_healthy}}
 
-  # Starts one container per migration. No port, no key material except the token signing key.
+  # Starts one container per migration, prepares invitations and deletes what has expired. No port, no customer keys.
   launcher:
     <<: *backend
     command: ["hudutools", "launcher"]
@@ -75,37 +76,37 @@ services:
       DOCKER_URL: http://docker-proxy:2375
       WORKER_IMAGE: hudutools-backend
       WORKER_NETWORK: ${COMPOSE_PROJECT_NAME}_workers
-      WORKER_API_URL: http://api:8000
+      WORKER_API_URL: http://worker-api:8000
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-90}
       MAX_WORKERS: ${MAX_WORKERS:-8}
       WORKER_MEMORY_MB: ${WORKER_MEMORY_MB:-2048}
       WORKER_CPUS: ${WORKER_CPUS:-2}
-    secrets: [db_launcher_password, jwt_private.pem]
-    networks: [data, docker]
-    depends_on: {api: {condition: service_healthy}, docker-proxy: {condition: service_started}}
+    secrets: [supabase_secret_key, db_ca.crt, db_launcher_password, jwt_private.pem]
+    networks: [out, docker]
+    depends_on: {worker-api: {condition: service_healthy}, docker-proxy: {condition: service_started}}
 
-  # Limits the launcher to containers and volumes; images, exec, networks, secrets and the rest of Docker are refused.
+  # Limits the launcher to containers; volumes, images, exec, networks, secrets and the rest of Docker are refused.
   docker-proxy:
     <<: *hardening
     tmpfs: [/tmp, /run]
     image: tecnativa/docker-socket-proxy@sha256:2cfd6b651b35e7721f16a1c7920e2892ba1d24f534c66395881e3777b6335774
-    environment: {DISABLE_IPV6: 1, CONTAINERS: 1, VOLUMES: 1, POST: 1, ALLOW_START: 1, EVENTS: 0, PING: 0, VERSION: 0}
+    environment: {DISABLE_IPV6: 1, CONTAINERS: 1, POST: 1, ALLOW_START: 1, EVENTS: 0, PING: 0, VERSION: 0}
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
     networks: [docker]
 
 networks:
   edge:
-  data: {internal: true}
+  out:
   docker: {internal: true}
   workers:
 
-volumes:
-  db:
-
 secrets:
-  db_owner_password: {file: secrets/db_owner_password}
-  db_api_password: {file: secrets/db_api_password}
-  db_launcher_password: {file: secrets/db_launcher_password}
-  data_key: {file: secrets/data_key}
-  jwt_private.pem: {file: secrets/jwt_private.pem}
-  jwt_public.pem: {file: secrets/jwt_public.pem}
-  turnstile_secret: {file: secrets/turnstile_secret}
+  supabase_secret_key: {file: '${SECRETS:-./secrets}/supabase_secret_key'}
+  db_ca.crt: {file: '${SECRETS:-./secrets}/db_ca.crt'}
+  db_owner_password: {file: '${SECRETS:-./secrets}/db_owner_password'}
+  db_api_password: {file: '${SECRETS:-./secrets}/db_api_password'}
+  db_launcher_password: {file: '${SECRETS:-./secrets}/db_launcher_password'}
+  data_key: {file: '${SECRETS:-./secrets}/data_key'}
+  jwt_private.pem: {file: '${SECRETS:-./secrets}/jwt_private.pem'}
+  jwt_public.pem: {file: '${SECRETS:-./secrets}/jwt_public.pem'}
+  turnstile_secret: {file: '${SECRETS:-./secrets}/turnstile_secret'}

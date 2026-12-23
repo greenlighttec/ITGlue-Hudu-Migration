@@ -61,17 +61,25 @@ test("an owner signs in, moves IT Glue into Hudu and reviews the result", async 
   await shot(page, "progress-running");
   await expect(page.locator("header .status.warn")).toHaveText("Finished, with issues", { timeout: 90_000 });
   await shot(page, "progress");
-  for (const [tab, name] of [["Issues", "issues"], ["Threads and cost", "threads"], ["Start checks", "checks"], ["Options", "options"]]) {
+  for (const [tab, name] of [["Issues", "issues"], ["Threads and cost", "threads"], ["Start checks", "checks"], ["Options", "options"], ["Log", "log"]]) {
     await page.getByRole("link", { name: tab }).last().click();
     await page.waitForTimeout(700);
     await shot(page, name);
   }
+
+  const [log] = await Promise.all([page.waitForEvent("download"), page.goto(page.url().replace(/options$/, "log")).then(() => page.getByRole("button", { name: "Download" }).first().click())]);
+  expect(await (await import("node:fs/promises")).readFile((await log.path())!, "utf8")).toContain("finished: completed_with_issues");
 
   await page.keyboard.press("m");
   await expect(page.getByRole("row")).toHaveCount(2);
   await page.keyboard.press("s");
   await page.waitForTimeout(400);
   await shot(page, "settings-connections");
+  await page.getByRole("row").nth(1).click();
+  await page.getByRole("link", { name: "Clients and items" }).click();
+  await expect(page.getByRole("link", { name: "Example Dental" }).first()).toBeVisible();
+  await shot(page, "connection-items");
+  await page.keyboard.press("s");
   await page.getByRole("link", { name: "API keys" }).click();
   await page.getByLabel("Name").fill("Reporting");
   await page.getByRole("button", { name: "Create key" }).click();

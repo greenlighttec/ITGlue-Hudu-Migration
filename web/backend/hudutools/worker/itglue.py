@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterator
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -66,21 +65,16 @@ class ITGlue(Client):
                 return False
             raise
 
-    def download(self, url: str, target: Path, progress: Callable[[int, int], None], cancelled: Callable[[], bool]) -> None:
-        """Downloads the export. The link is pre-signed, so the API key is not sent to it."""
-        partial = target.with_suffix(".part")
+    def download(self, url: str, progress: Callable[[int, int], None]) -> Iterator[bytes]:
+        """The export, piece by piece. The link is pre-signed, so the API key is not sent to it."""
         with httpx.stream("GET", url, timeout=120, follow_redirects=True) as reply:
             if reply.status_code != 200:
                 raise ApiError(reply.status_code, f"the export download failed with status {reply.status_code}")
             size, got = int(reply.headers.get("content-length") or 0), 0
-            with partial.open("wb") as out:
-                for chunk in reply.iter_bytes(1024 * 1024):
-                    if cancelled():
-                        return
-                    out.write(chunk)
-                    got += len(chunk)
-                    meter.current().bytes_in += len(chunk)
-                    progress(got, size)
+            for chunk in reply.iter_raw(1024 * 1024):
+                got += len(chunk)
+                meter.current().bytes_in += len(chunk)
+                progress(got, size)
+                yield chunk
         if size and got != size:
             raise ApiError(0, f"the export download stopped at {got} of {size} bytes")
-        partial.rename(target)

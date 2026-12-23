@@ -1,20 +1,25 @@
-"""Endpoints for migration containers. The token is bound to one run; RLS limits it to that run while it is running."""
+"""Endpoints for migration containers, in a service of its own that only they can reach. The token is bound to one run; RLS limits it to
+that run and its connection while it is running."""
 from __future__ import annotations
 
 import base64
 import json
+import logging
 from typing import Annotated, Any, Literal
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import crypto
+from .. import crypto, supabase
 from . import db
 from .security import bearer
 
 router = APIRouter(prefix="/worker", tags=["worker"])
 TOKEN_TTL = 15 * 60
+DOWNLOAD_TTL = 3600
+log = logging.getLogger("hudutools.worker_api")
 Count = Annotated[int, Field(ge=0, le=10**12)]
 Text = Annotated[str, Field(max_length=4000)]
 
@@ -112,7 +117,8 @@ def job(claims: Run) -> dict[str, Any]:
     return {"run_id": str(run["id"]), "mode": run["mode"], "options": run["options"], "hudu_url": connection["hudu_url"], "itglue_region": connection["itglue_region"],
             "hudu_key": crypto.decrypt(connection["hudu_key_enc"], f"connection:{cid}:hudu"),
             "itglue_key": crypto.decrypt(connection["itglue_key_enc"], f"connection:{cid}:itglue"),
-            "volume_key": base64.b64encode(crypto.volume_key(cid)).decode(), "open_issues": [i["dedupe_key"] for i in issues], "token": issue_token(str(run["id"]), claims["attempt"])}
+            "data_key": base64.b64encode(crypto.object_key("data", cid)).decode(), "log_key": base64.b64encode(crypto.object_key("log", run["id"])).decode(),
+            "attempt": _thread_attempt(run), "open_issues": [i["dedupe_key"] for i in issues], "token": issue_token(str(run["id"]), claims["attempt"])}
 
 
 UPSERT_STAGE = """insert into app.run_stages (run_id, tenant_id, name, position, title, status, total, done, created, updated, matched, skipped, failed, error, started_at, finished_at)
@@ -157,3 +163,136 @@ def finish(body: Finish, claims: Run) -> None:
     with db.tx("run_worker", claims) as conn:
         run = _running(conn, claims)
         conn.execute("update app.runs set status = %s, error = %s, heartbeat_at = now(), finished_at = now() where id = %s", (body.status, body.error, run["id"]))
+
+
+# ---------- saved progress ----------
+class SavedItem(Strict):
+    kind: str = Field(max_length=60)
+    itg_id: str = Field(max_length=200)
+    hudu_type: str = Field(max_length=60)
+    hudu_id: int = Field(gt=0)
+    company_id: int | None = None
+    name: Text
+    url: str | None = Field(None, max_length=2000)
+    origin: Literal["created", "matched", "embedded"]
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+Key = Annotated[str, Field(max_length=2000)]
+
+
+class State(Strict):
+    """Changes from many threads at once. They are applied in the order of the fields, all or none."""
+    forget: bool = False
+    dropped: list[tuple[Key, Key]] = Field(default_factory=list, max_length=5000)
+    items: list[SavedItem] = Field(default_factory=list, max_length=5000)
+    links: list[tuple[Key, int, Key, Key]] = Field(default_factory=list, max_length=20000)
+    done: list[tuple[Key, Key]] = Field(default_factory=list, max_length=5000)
+    values: dict[Key, Any] = Field(default_factory=dict, max_length=5000)
+
+
+STATE_TABLES = {"items": ("kind", "itg_id", "hudu_type", "hudu_id", "company_id", "name", "url", "origin", "extra"), "item_tasks": ("task", "key"),
+                "item_links": ("from_type", "from_id", "to_kind", "to_id"), "connection_state": ("key", "value")}
+UPSERT_ITEM = """insert into app.items (connection_id, tenant_id, kind, itg_id, hudu_type, hudu_id, company_id, name, url, origin, extra)
+  values (%(connection_id)s, %(tenant_id)s, %(kind)s, %(itg_id)s, %(hudu_type)s, %(hudu_id)s, %(company_id)s, %(name)s, %(url)s, %(origin)s, %(extra)s)
+  on conflict (connection_id, kind, itg_id) do update set hudu_type = excluded.hudu_type, hudu_id = excluded.hudu_id, company_id = excluded.company_id, name = excluded.name,
+    url = excluded.url, origin = excluded.origin, extra = excluded.extra, updated_at = now()"""
+
+
+@router.get("/state/{table}")
+def read_state(table: str, claims: Run, limit: int = Query(5000, ge=1, le=5000), offset: int = Query(0, ge=0)) -> dict[str, Any]:
+    if table not in STATE_TABLES:
+        raise HTTPException(404, "Not found")
+    columns = STATE_TABLES[table]
+    with db.tx("run_worker", claims) as conn:
+        _running(conn, claims)
+        rows = conn.execute(sql.SQL("select {} from {} order by {} limit %s offset %s").format(sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier("app", table),
+                                                                                               sql.SQL(", ").join(map(sql.Identifier, columns[:4]))), (limit, offset)).fetchall()
+    return {"rows": [[r[c] for c in columns] for r in rows]}
+
+
+@router.post("/state", status_code=204)
+def write_state(body: State, claims: Run) -> None:
+    with db.tx("run_worker", claims) as conn:
+        run = _running(conn, claims)
+        ids = (run["connection_id"], run["tenant_id"])
+        with conn.cursor() as cur:
+            if body.forget:
+                cur.execute("delete from app.item_tasks where task like 'read:%%' or task like 'related:%%'")
+                cur.execute("delete from app.connection_state where key like 'export%%'")
+            if body.dropped:
+                cur.executemany("delete from app.items where kind = %s and itg_id = %s", body.dropped)
+                cur.executemany("delete from app.item_tasks where key = %s and task = any(%s)", [(id, item_tasks(kind)) for kind, id in body.dropped])
+            if body.items:
+                cur.executemany(UPSERT_ITEM, [{**i.model_dump(), "extra": json.dumps(i.extra), "connection_id": ids[0], "tenant_id": ids[1]} for i in body.items])
+            if body.links:
+                cur.executemany("insert into app.item_links (connection_id, tenant_id, from_type, from_id, to_kind, to_id) values (%s, %s, %s, %s, %s, %s) on conflict do nothing", [(*ids, *x) for x in body.links])
+            if body.done:
+                cur.executemany("insert into app.item_tasks (connection_id, tenant_id, task, key) values (%s, %s, %s, %s) on conflict do nothing", [(*ids, *x) for x in body.done])
+            if body.values:
+                cur.executemany("insert into app.connection_state (connection_id, tenant_id, key, value) values (%s, %s, %s, %s) on conflict (connection_id, key) do update set value = excluded.value",
+                                [(*ids, k, json.dumps(v)) for k, v in body.values.items()])
+
+
+def item_tasks(kind: str) -> list[str]:
+    return [f"{task}:{kind}" for task in ("fields", "content", "notes", "archive", "related")]
+
+
+# ---------- files in Storage: the service hands out signed links, limited to the connection of the run ----------
+ObjectName = Annotated[str, Field(max_length=200, pattern=r"^(export|raw|check)(/[a-z0-9_-]+){1,3}$")]
+
+
+class ObjectIn(Strict):
+    name: ObjectName
+
+
+class FolderIn(Strict):
+    folder: Literal["export", "raw", "check"]
+
+
+class LogIn(Strict):
+    bytes: Count
+
+
+def _folder(claims: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    with db.tx("run_worker", claims) as conn:
+        run = _running(conn, claims)
+    return run, f"{run['tenant_id']}/{run['connection_id']}"
+
+
+@router.post("/objects/upload")
+def object_upload(body: ObjectIn, claims: Run) -> dict[str, str]:
+    run, folder = _folder(claims)
+    log.info("upload link: run %s, %s/%s/%s", run["id"], supabase.DATA, folder, body.name)
+    return {"url": supabase.admin().upload_url(supabase.DATA, f"{folder}/{body.name}")}
+
+
+@router.post("/objects/download")
+def object_download(body: ObjectIn, claims: Run) -> dict[str, Any]:
+    run, folder = _folder(claims)
+    log.info("download link: run %s, %s/%s/%s", run["id"], supabase.DATA, folder, body.name)
+    return {"url": supabase.admin().download_url(supabase.DATA, f"{folder}/{body.name}", DOWNLOAD_TTL), "expires_in": DOWNLOAD_TTL}
+
+
+@router.post("/objects/list")
+def object_list(body: FolderIn, claims: Run) -> dict[str, list[str]]:
+    _, folder = _folder(claims)
+    return {"names": [n.removeprefix(folder + "/") for n in supabase.admin().names(supabase.DATA, f"{folder}/{body.folder}")]}
+
+
+@router.post("/objects/delete")
+def object_delete(body: FolderIn, claims: Run) -> dict[str, int]:
+    run, folder = _folder(claims)
+    count = supabase.admin().delete(supabase.DATA, f"{folder}/{body.folder}")
+    log.info("deleted %s objects: run %s, %s", count, run["id"], body.folder)
+    return {"deleted": count}
+
+
+@router.post("/log")
+def log_upload(body: LogIn, claims: Run) -> dict[str, str]:
+    """Link for this container's own log, and the note that it exists."""
+    with db.tx("run_worker", claims) as conn:
+        run = _running(conn, claims)
+        conn.execute("""insert into app.run_logs (run_id, tenant_id, attempt, bytes) values (%s, %s, %s, %s)
+                        on conflict (run_id, attempt) do update set bytes = excluded.bytes, updated_at = now()""", (run["id"], run["tenant_id"], _thread_attempt(run), body.bytes))
+    return {"url": supabase.admin().upload_url(supabase.LOGS, f"{run['tenant_id']}/{run['id']}/{_thread_attempt(run)}")}

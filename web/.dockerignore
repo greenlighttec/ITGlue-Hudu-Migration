@@ -4,3 +4,4 @@
 **/.venv
 secrets
 .env
+supabase/local

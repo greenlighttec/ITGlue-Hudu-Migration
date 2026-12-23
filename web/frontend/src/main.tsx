@@ -66,7 +66,7 @@ function App() {
     {page === "new" && <Wizard key={tenant.id} tenant={tenant} />}
     {page === "runs" && !id && <main><h1>Migrations</h1><List path="/runs" search every={5000} filters={{ tenant_id: tenant.id, connection_id: query.get("connection") ?? "" }} columns={RUN_COLUMNS} open={(r) => `/runs/${r.id}`} /></main>}
     {page === "runs" && id && <Run key={id} id={id} tab={tab} />}
-    {page === "connections" && <Connection key={id} id={id} />}
+    {page === "connections" && <Connection key={id} id={id} tab={tab} />}
     {page === "settings" && <Settings tenant={tenant} me={me} tab={id ?? ""} />}
     {code && <CodeDialog close={(ok) => { setCode(undefined); code.answer(ok); }} />}
     {help && <Dialog title="Keyboard shortcuts" close={() => setHelp(false)}><dl>{[...SHORTCUTS, ["/", "Search the list", ""], ["?", "This window", ""]].map(([k, l]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{l}</dd></div>)}</dl></Dialog>}

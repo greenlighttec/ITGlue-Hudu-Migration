@@ -36,7 +36,13 @@ def is_production() -> bool:
 
 
 def dsn(user: str, password_secret: str) -> dict:
-    return {
-        "host": env("DB_HOST", "db"), "port": env_int("DB_PORT", 5432), "dbname": env("DB_NAME", "hudutools"),
-        "user": user, "password": secret(password_secret),
-    }
+    """Connection to the Supabase database, directly or through its session pooler (which wants the project after the user name)."""
+    mode = env("DB_SSLMODE", "verify-full")
+    values = {"host": env("DB_HOST"), "port": env_int("DB_PORT", 5432), "dbname": env("DB_NAME", "postgres"), "user": user + env("DB_USER_SUFFIX", ""),
+              "password": secret(password_secret), "sslmode": mode, "application_name": "hudutools"}
+    if mode.startswith("verify"):
+        certificate = Path(env("DB_SSLROOTCERT", os.path.join(os.environ.get("SECRETS_DIR", "/run/secrets"), "db_ca.crt")))
+        if not certificate.is_file() or not certificate.stat().st_size:
+            raise ConfigError(f"{certificate} is empty. Put the certificate of the Supabase database there (Database, Settings, SSL)")
+        values["sslrootcert"] = str(certificate)
+    return values

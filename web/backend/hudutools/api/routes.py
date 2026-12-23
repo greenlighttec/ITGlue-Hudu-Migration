@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import io
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,7 @@ from fastapi.responses import Response
 from psycopg import errors, sql
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from .. import crypto
+from .. import crypto, supabase
 from ..config import env_int
 from ..options import RunOptions
 from . import db
@@ -81,6 +82,9 @@ ISSUES = Resource("run_issues", ("id", "run_id", "severity", "stage", "kind", "i
                   ("resolved", "id"), ("severity", "stage", "kind", "company", "resolved"), ("item", "company", "message"))
 API_KEYS = Resource("api_keys", ("id", "tenant_id", "created_by", "name", "prefix", "scopes", "expires_at", "last_used_at", "revoked_at", "created_at"),
                     ("-created_at", "id"), ("tenant_id",), ("name",))
+ITEMS = Resource("items", ("kind", "itg_id", "hudu_type", "hudu_id", "company_id", "name", "url", "origin", "updated_at"), ("kind", "name", "itg_id"),
+                 ("kind", "hudu_type", "origin", "company_id", "itg_id"), ("name",))
+LOGS = Resource("run_logs", ("run_id", "attempt", "bytes", "updated_at"), ("-attempt",))
 AUDIT = Resource("audit_log", ("id", "tenant_id", "actor", "action", "target", "detail", "ip", "created_at"), ("-id",), ("tenant_id", "action"), ("action", "target"))
 
 add_reads(router, "/tenants", TENANTS, tag="tenants")
@@ -89,6 +93,8 @@ add_reads(router, "/runs", RUNS, tag="runs")
 add_reads(router, "/runs/{id}/stages", STAGES, tag="runs", parent="run_id", get=False)
 add_reads(router, "/runs/{id}/threads", THREADS, tag="runs", parent="run_id", get=False)
 add_reads(router, "/runs/{id}/issues", ISSUES, tag="runs", parent="run_id", get=False)
+add_reads(router, "/runs/{id}/logs", LOGS, tag="runs", parent="run_id", get=False)
+add_reads(router, "/connections/{id}/items", ITEMS, tag="connections", parent="connection_id", get=False)
 add_reads(router, "/api-keys", API_KEYS, tag="api keys", get=False)
 add_reads(router, "/audit", AUDIT, tag="audit", get=False)
 
@@ -122,7 +128,7 @@ def test_connection(body: ConnectionTest, caller: User) -> dict[str, Any]:
 def _sealed(connection_id: Any, hudu_key: str, itglue_key: str) -> dict[str, Any]:
     return {"hudu_key_enc": crypto.encrypt(hudu_key, f"connection:{connection_id}:hudu"),
             "itglue_key_enc": crypto.encrypt(itglue_key, f"connection:{connection_id}:itglue"),
-            "keys_expire_at": datetime.now(UTC) + timedelta(days=env_int("KEY_RETENTION_DAYS", 14))}
+            "keys_expire_at": datetime.now(UTC) + timedelta(days=env_int("KEY_RETENTION_DAYS", 14)), "data_deleted_at": None}
 
 
 @router.post("/connections", status_code=201, tags=["connections"])
@@ -131,7 +137,7 @@ def create_connection(body: ConnectionNew, caller: User) -> dict[str, Any]:
     new_id = uuid.uuid4()
     with caller.tx() as conn:
         row = CONNECTIONS.insert(conn, {"id": new_id, "tenant_id": body.tenant_id, "created_by": caller.user_id, "name": body.name,
-                                        "hudu_url": check_hudu_url(body.hudu_url), "itglue_region": body.itglue_region, **_sealed(new_id, body.hudu_key, body.itglue_key)})
+                                        "hudu_url": check_hudu_url(body.hudu_url), "itglue_region": body.itglue_region, **{k: v for k, v in _sealed(new_id, body.hudu_key, body.itglue_key).items() if v}})
         db.audit(conn, "connection.created", tenant_id=body.tenant_id, actor=caller.user_id, target=new_id, ip=caller.ip)
     return row
 
@@ -150,7 +156,7 @@ def replace_keys(id: uuid.UUID, body: ConnectionKeys, caller: User) -> dict[str,
 
 @router.delete("/connections/{id}/keys", tags=["connections"])
 def forget_keys(id: uuid.UUID, caller: User) -> dict[str, Any]:
-    """Deletes the stored keys now. Saved progress is removed shortly after."""
+    """Deletes the stored keys now. The copy of the IT Glue data is removed within minutes. Which item became which stays."""
     require(caller, "connections:write")
     with caller.tx() as conn:
         active = conn.execute("select 1 from app.runs where connection_id = %s and status in ('queued', 'running')", (id,)).fetchone()
@@ -259,6 +265,24 @@ def issues_csv(id: uuid.UUID, caller: User) -> Response:
             writer.writerow([_csv_safe(row[c]) for c in columns])
         db.audit(conn, "run.issues_exported", tenant_id=run["tenant_id"], actor=caller.user_id, target=id, ip=caller.ip)
     return Response(out.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="issues.csv"', "Cache-Control": "no-store"})
+
+
+@router.get("/runs/{id}/logs/{attempt}", tags=["runs"])
+def run_log(id: uuid.UUID, attempt: int, caller: User) -> Response:
+    """Log of one container. Storage decides with the caller's own token whether they may have it; the text is encrypted there."""
+    if not caller.token:
+        raise HTTPException(403, "Not available to API keys")
+    if caller.claims.get("aal") != "aal2":
+        raise HTTPException(403, {"code": "mfa_required", "message": "Verify your second factor first"})
+    with caller.tx() as conn:
+        run = RUNS.get(conn, id)
+        db.audit(conn, "run.log_read", tenant_id=run["tenant_id"], actor=caller.user_id, target=id, ip=caller.ip, attempt=attempt)
+    try:
+        sealed = supabase.public().storage("GET", f"/object/authenticated/{supabase.LOGS}/{run['tenant_id']}/{id}/{attempt}", token=caller.token).content
+    except supabase.SupabaseError as exc:
+        raise HTTPException(503 if exc.status >= 500 else 404, "The log cannot be read now" if exc.status >= 500 else "Not found") from exc
+    text = gzip.decompress(crypto.unseal(sealed, crypto.object_key("log", id), f"log:{attempt}"))
+    return Response(text, media_type="text/plain; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="migration-{attempt}.log"'})
 
 
 # ---------- API keys ----------

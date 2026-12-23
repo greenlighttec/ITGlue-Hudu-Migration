@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import threading
-from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
 
 import lxml.html
 
 from ..content import article_images, is_blank, load_image, parse, render
 from ..engine import Context, ItemProblem, Stage
-from ..export import open_export
+from ..export import Entry, Export, open_export
 from ..http import ApiError
 from ..hudu import path_of
 from ..text import clean, norm
@@ -63,7 +63,7 @@ def article_stubs(ctx: Context, stage: Stage) -> None:
         company = None if global_kb else owner.hudu_id
         name = clean(doc["name"]) or doc["locator"]
         folder = folders.get(doc.get("locator", ""))
-        extra = {"locator": doc.get("locator"), "organization_id": doc["organization_id"], "folder": str(folder.relative_to(export.root)) if folder else None}
+        extra = {"locator": doc.get("locator"), "organization_id": doc["organization_id"], "folder": str(folder) if folder else None}
         with lock:
             same = [a for a in index.get((company, norm(name)), []) if a["id"] not in claimed]
             if len(same) == 1:
@@ -99,8 +99,9 @@ class Folders:
         return parent
 
 
-def html_file(folder: Path) -> Path | None:
-    return next((p for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.lower().startswith(".htm")), None) or next((p for p in sorted(folder.rglob("*.htm*")) if p.is_file()), None)
+def html_file(export: Export, folder: PurePosixPath) -> Entry | None:
+    pages = [e for e in export.under(folder) if e.suffix.lower().startswith(".htm")]
+    return min(pages, key=lambda e: (len(e.parts), e.name), default=None)
 
 
 def article_content(ctx: Context, stage: Stage) -> None:
@@ -117,26 +118,25 @@ def article_content(ctx: Context, stage: Stage) -> None:
             ctx.store.mark_done("content:documents", doc["id"])
             raise ItemProblem("Hudu already had an article with this name and text. It was kept and the IT Glue text was not written over it",
                               "Compare both and copy over what is missing", severity="warning", kind="existing article kept")
-        folder = export.root / item.extra["folder"] if item.extra.get("folder") else None
-        page = html_file(folder) if folder else None
+        page = html_file(export, PurePosixPath(item.extra["folder"])) if item.extra.get("folder") else None
         if not page:
             raise ItemProblem("The export has no text for this document", "Copy it from IT Glue by hand", kind="document text missing")
-        source = page.read_text(encoding="utf-8", errors="replace")
+        source = page.read_text()
         body = parse(source) if source.strip() else lxml.html.fromstring("<body></body>")
 
-        def upload(path: Path) -> str:
-            key = f"image:{item.hudu_id}:{path.relative_to(export.root.resolve())}"
+        def upload(file: Entry) -> str:
+            key = f"image:{item.hudu_id}:{file.path}"
             if not (url := ctx.store.get(key)):
-                url = ctx.hudu.public_photo(*load_image(path), item.hudu_id)
+                url = ctx.hudu.public_photo(*load_image(file), item.hudu_id)
                 ctx.store.set(key, url)
             return url
 
-        def safe_upload(path: Path) -> str:
+        def safe_upload(file: Entry) -> str:
             try:
-                return upload(path)
+                return upload(file)
             except ApiError as exc:
                 raise ValueError(f"Hudu did not accept the image: {exc}") from exc
-        problems = article_images(body, page, export.root, links, safe_upload)
+        problems = article_images(body, page, export, links, safe_upload)
         missing = links.rewrite_tree(body)
         text = render(body)
         if is_blank(body):

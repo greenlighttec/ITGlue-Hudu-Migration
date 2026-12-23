@@ -24,7 +24,7 @@ export function Run({ id, tab }: { id: string; tab: string }) {
   const busy = threads?.items.reduce((sum, t) => sum + t.busy_seconds, 0) ?? 0;
   const seconds = run.started_at ? (new Date(run.finished_at ?? Date.now()).getTime() - new Date(run.started_at).getTime()) / 1000 : 0;
   const perSecond = seconds > 5 ? run.totals.done / seconds : 0;
-  const tabs = [["", "Progress"], ["issues", `Issues${open?.total ? ` (${num(open.total)})` : ""}`], ["threads", "Threads and cost"], ["checks", "Start checks"], ["options", "Options"]];
+  const tabs = [["", "Progress"], ["issues", `Issues${open?.total ? ` (${num(open.total)})` : ""}`], ["threads", "Threads and cost"], ["checks", "Start checks"], ["options", "Options"], ["log", "Log"]];
   return <main>
     <header className="title"><div><h1>{run.name}</h1><Status value={run.status} />{run.cancel_requested && run.status === "running" && <span className="muted"> Stopping after the items in progress</span>}</div>
       <div className="actions">
@@ -45,6 +45,7 @@ export function Run({ id, tab }: { id: string; tab: string }) {
     {tab === "threads" && <Threads rows={threads?.items ?? []} run={run} />}
     {tab === "checks" && <Checks checks={run.checks} />}
     {tab === "options" && <Options run={run} />}
+    {tab === "log" && <Logs id={id} every={every} />}
   </main>;
 }
 
@@ -88,6 +89,12 @@ function Threads({ rows: all, run }: { rows: Json[]; run: Json }) {
 function Checks({ checks }: { checks?: Json }) {
   if (!checks) return <p className="empty">The checks have not run yet.</p>;
   return <ul className="checks">{checks.items.map((c: Json) => <li key={c.id}><Status value={c.status} /><div><b>{c.title}</b><p>{c.message}</p>{c.details.length > 0 && <details><summary>{c.details.length === 1 ? "1 name" : `${c.details.length} names`}</summary><ul>{c.details.map((d: string) => <li key={d}>{d}</li>)}</ul></details>}</div></li>)}</ul>;
+}
+
+function Logs({ id, every }: { id: string; every: number }) {
+  return <><p className="muted">One log per container, saved every minute. Each start or resume uses a new container, and so does recovery from a crash.</p>
+    <List path={`/runs/${id}/logs`} every={every} empty="No log has been saved yet" columns={[{ key: "attempt", title: "Container started", show: (r) => time(new Date(r.attempt * 1000).toISOString()) }, { key: "updated_at", title: "Last saved", show: (r) => time(r.updated_at) },
+      { key: "bytes", title: "Size", right: true, show: (r) => `${(r.bytes / 1024).toFixed(1)} KB` }, { key: "get", title: "", show: (r) => <Action label="Download" run={() => api.download(`/runs/${id}/logs/${r.attempt}`, `migration-${r.attempt}.log`)} /> }]} /></>;
 }
 
 function Decide({ run, done }: { run: Json; done: () => void }) {

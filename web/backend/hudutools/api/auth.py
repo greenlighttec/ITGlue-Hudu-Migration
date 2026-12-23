@@ -1,32 +1,28 @@
-"""Sign-in: password + TOTP, short access tokens, rotating refresh tokens with reuse detection, invitations."""
+"""Sign-in through Supabase Auth (password + TOTP), sessions, invitations and people. The page only talks to these endpoints."""
 from __future__ import annotations
 
-import time
+import logging
 from typing import Annotated, Any
 from urllib.parse import quote
 
 import httpx
-import pyotp
-import segno
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from .. import crypto
+from .. import crypto, supabase
 from ..config import env, is_production, secret
+from ..supabase import SupabaseError
 from . import db
-from .security import ACCESS_TTL, Caller, User, client_ip, limit, owner_tenant, require_step_up
+from .security import Caller, User, client_ip, limit, owner_tenant, require_step_up, user_claims
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 REFRESH_TTL_DAYS = 7
 INVITE_MINUTES = 30
 COOKIE = "hdt_refresh"
-_hasher = PasswordHasher()
-_DUMMY_HASH = _hasher.hash("not-a-password")
+log = logging.getLogger("hudutools.api")
 
 Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
-Password = Annotated[str, StringConstraints(min_length=12, max_length=200)]
+Password = Annotated[str, StringConstraints(min_length=12, max_length=72)]  # Supabase accepts no more than 72
 Code = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{6}$")]
 
 
@@ -53,6 +49,7 @@ class Accept(Body):
 class PasswordChange(Body):
     current: str = Field(max_length=200)
     new: Password
+    captcha: str = Field("", max_length=4000)
 
 
 class Invite(Body):
@@ -73,30 +70,45 @@ def check_captcha(token: str, ip: str) -> None:
         raise HTTPException(400, "Captcha failed, reload and try again")
 
 
-def verify_password(stored: str, given: str) -> bool:
-    try:
-        return _hasher.verify(stored, given)
-    except (VerifyMismatchError, InvalidHashError):
-        return False
-
-
 def _set_cookie(response: Response, token: str) -> None:
     response.set_cookie(COOKIE, token, max_age=REFRESH_TTL_DAYS * 86400, httponly=True, secure=is_production(), samesite="strict", path="/api/v1/auth")
 
 
-def _access(user: dict[str, Any], session: dict[str, Any]) -> dict[str, Any]:
-    claims: dict[str, Any] = {"sub": str(user["id"]), "role": "authenticated", "aal": session["aal"], "session_id": str(session["id"])}
-    if session["aal2_at"]:
-        claims["aal2_at"] = int(session["aal2_at"].timestamp())
-    return {"access_token": crypto.sign("user", claims, ACCESS_TTL), "expires_in": ACCESS_TTL, "aal": session["aal"], "mfa_enrolled": user["totp_confirmed_at"] is not None}
+def _call(method: str, path: str, body: Any = None, *, token: str | None = None, on_error: dict[str, tuple[int, str]] | None = None, default: tuple[int, str] | None = None) -> Any:
+    """Supabase Auth with our messages. Its own ones can tell strangers which accounts exist."""
+    try:
+        return supabase.public().auth(method, path, body, token=token)
+    except SupabaseError as exc:
+        if exc.status == 429:
+            raise HTTPException(429, "Too many requests, try again later", headers={"Retry-After": "60"}) from exc
+        if exc.code == "captcha_failed":
+            raise HTTPException(400, "Captcha failed, reload and try again") from exc
+        known = (on_error or {}).get(exc.code) or (default if exc.status < 500 else None)
+        if known:
+            raise HTTPException(*known) from exc
+        log.error("Supabase Auth %s %s: %s %s", method, path.split("?")[0], exc.status, exc.code)
+        raise HTTPException(503, "The sign-in service has a problem, try again") from exc
 
 
-def _new_session(conn: Any, user: dict[str, Any], response: Response) -> dict[str, Any]:
-    token = crypto.new_opaque("rt")
-    session = conn.execute("insert into app.sessions (user_id, refresh_hash, expires_at) values (%s, %s, now() + make_interval(days => %s)) returning *",
-                           (user["id"], crypto.digest(token), REFRESH_TTL_DAYS)).fetchone()
-    _set_cookie(response, token)
-    return _access(user, session)
+def _password(email: str, password: str, captcha: str, wrong: tuple[int, str]) -> dict[str, Any]:
+    """Supabase checks the captcha itself; each captcha answer works once, so it is not checked here too."""
+    return _call("POST", "/token?grant_type=password", {"email": email, "password": password, "gotrue_meta_security": {"captcha_token": captcha}}, default=wrong)
+
+
+def _session(reply: dict[str, Any], response: Response) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Hands the session to the browser: refresh token as a cookie scripts cannot read, access token in the answer."""
+    claims = user_claims(reply["access_token"])
+    with db.service() as conn:
+        profile = conn.execute("select mfa_enrolled from app.profiles where id = %s", (claims["sub"],)).fetchone()
+    _set_cookie(response, reply["refresh_token"])
+    return {"access_token": reply["access_token"], "expires_in": reply["expires_in"], "aal": claims["aal"], "mfa_enrolled": profile["mfa_enrolled"]}, claims
+
+
+def _log_everywhere(conn: Any, action: str, user_id: Any, ip: str) -> None:
+    """One line per tenant of the person, so its owners see it."""
+    tenants = conn.execute("select tenant_id from app.memberships where user_id = %s", (user_id,)).fetchall()
+    for tenant in tenants or [{"tenant_id": None}]:
+        db.audit(conn, action, tenant_id=tenant["tenant_id"], actor=user_id, ip=ip)
 
 
 @router.get("/config")
@@ -110,122 +122,130 @@ def login(body: Login, request: Request, response: Response) -> dict[str, Any]:
     ip = client_ip(request)
     limit(f"login:{ip}", 20, 300)
     limit(f"login:{body.email}", 10, 300)
-    check_captcha(body.captcha, ip)
+    try:
+        reply = _password(body.email, body.password, body.captcha, (401, "Wrong email or password"))
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            with db.service() as conn:
+                known = conn.execute("select id from app.profiles where email = %s", (body.email,)).fetchone()
+                _log_everywhere(conn, "auth.login_failed", known["id"] if known else None, ip)
+        raise
+    result, claims = _session(reply, response)
     with db.service() as conn:
-        user = conn.execute("select *, coalesce(locked_until > now(), false) as locked from app.users where email = %s", (body.email,)).fetchone()
-        ok = verify_password(user["password_hash"] if user else _DUMMY_HASH, body.password)
-        if user and ok and not user["locked"]:
-            conn.execute("update app.users set failed_logins = 0, locked_until = null where id = %s", (user["id"],))
-            db.audit(conn, "auth.login", actor=user["id"], ip=ip)
-            return _new_session(conn, user, response)
-        if user and not user["locked"]:
-            conn.execute("""update app.users set failed_logins = failed_logins + 1,
-                locked_until = case when failed_logins + 1 >= 10 then now() + interval '15 minutes' end where id = %s""", (user["id"],))
-        db.audit(conn, "auth.login_failed", actor=user["id"] if user else None, ip=ip)
-    raise HTTPException(401, "Wrong email or password")
+        conn.execute("update app.profiles set last_sign_in_at = now() where id = %s", (claims["sub"],))
+        _log_everywhere(conn, "auth.login", claims["sub"], ip)
+    return result
 
 
 @router.post("/refresh")
 def refresh(request: Request, response: Response) -> dict[str, Any]:
+    """Supabase replaces the refresh token on each use and ends the session when an old one comes back."""
     ip = client_ip(request)
     limit(f"refresh:{ip}", 120, 300)
     token = request.cookies.get(COOKIE, "")
     if not token:
         raise HTTPException(401, "Sign in first")
-    hashed = crypto.digest(token)
-    reused = False
-    with db.service() as conn:
-        session = conn.execute("select * from app.sessions where refresh_hash = %s and revoked_at is null and expires_at > now() for update", (hashed,)).fetchone()
-        if session:
-            new = crypto.new_opaque("rt")
-            conn.execute("update app.sessions set refresh_hash = %s, previous_hash = %s where id = %s", (crypto.digest(new), hashed, session["id"]))
-            user = conn.execute("select * from app.users where id = %s", (session["user_id"],)).fetchone()
-            _set_cookie(response, new)
-            return _access(user, session)
-        # A rotated token coming back means it was copied: end the session.
-        stolen = conn.execute("update app.sessions set revoked_at = now() where previous_hash = %s and revoked_at is null returning user_id", (hashed,)).fetchone()
-        if stolen:
-            reused = True
-            db.audit(conn, "auth.refresh_reused", actor=stolen["user_id"], ip=ip)
-    raise HTTPException(401, "Session ended for safety, sign in again" if reused else "Sign in first")
+    reply = _call("POST", "/token?grant_type=refresh_token", {"refresh_token": token}, default=(401, "Sign in first"),
+                  on_error={"refresh_token_already_used": (401, "Session ended for safety, sign in again")})
+    return _session(reply, response)[0]
 
 
 @router.post("/logout", status_code=204)
 def logout(request: Request, response: Response) -> None:
-    token = request.cookies.get(COOKIE, "")
-    if token:
-        with db.service() as conn:
-            conn.execute("update app.sessions set revoked_at = now() where refresh_hash = %s", (crypto.digest(token),))
+    ip = client_ip(request)
+    limit(f"logout:{ip}", 60, 300)
+    if token := request.cookies.get(COOKIE, ""):
+        try:
+            fresh = supabase.public().auth("POST", "/token?grant_type=refresh_token", {"refresh_token": token})
+            supabase.public().auth("POST", "/logout?scope=local", token=fresh["access_token"])
+        except SupabaseError as exc:
+            if exc.status >= 500:
+                log.error("logout: %s", exc.code)
     response.delete_cookie(COOKIE, path="/api/v1/auth")
 
 
 def _interactive(caller: Caller) -> str:
-    if not caller.session_id:
+    if not caller.token:
         raise HTTPException(403, "Not available to API keys")
-    return caller.session_id
+    return caller.token
 
 
 @router.get("/me")
 def me(caller: User) -> dict[str, Any]:
     with db.service() as conn:
-        user = conn.execute("select id, email, totp_confirmed_at is not null as mfa_enrolled from app.users where id = %s", (caller.user_id,)).fetchone()
+        user = conn.execute("select id, email, mfa_enrolled from app.profiles where id = %s", (caller.user_id,)).fetchone()
     with caller.tx() as conn:
         tenants = conn.execute("""select t.id, t.name, t.max_threads, t.thread_hour_rate, t.currency, m.role
                                   from app.tenants t join app.memberships m on m.tenant_id = t.id order by t.name""").fetchall()
     return {**user, "aal": caller.claims["aal"], "tenants": tenants}
 
 
+def _factors(token: str) -> list[dict[str, Any]]:
+    return [f for f in _call("GET", "/user", token=token).get("factors") or [] if f["factor_type"] == "totp"]
+
+
 @router.post("/mfa/enroll")
 def mfa_enroll(caller: User) -> dict[str, str]:
     """Starts TOTP setup. Refused once a factor is confirmed."""
-    _interactive(caller)
-    key = pyotp.random_base32()
-    with db.service() as conn:
-        user = conn.execute("update app.users set totp_secret_enc = %s where id = %s and totp_confirmed_at is null returning email",
-                            (crypto.encrypt(key, f"totp:{caller.user_id}"), caller.user_id)).fetchone()
-    if not user:
+    token = _interactive(caller)
+    limit(f"enroll:{caller.user_id}", 10, 300)
+    factors = _factors(token)
+    if any(f["status"] == "verified" for f in factors):
         raise HTTPException(409, "An authenticator is already set up")
-    uri = pyotp.TOTP(key).provisioning_uri(user["email"], issuer_name="Hudu Tools")
-    return {"secret": key, "qr_svg": segno.make(uri).svg_inline(scale=4, dark="#111", light="#fff")}
+    for unfinished in factors:
+        _call("DELETE", f"/factors/{unfinished['id']}", token=token)
+    totp = _call("POST", "/factors", {"factor_type": "totp", "friendly_name": "Authenticator", "issuer": "Hudu Tools"}, token=token)["totp"]
+    return {"secret": totp["secret"], "qr_svg": totp["qr_code"]}
 
 
 @router.post("/mfa/verify")
-def mfa_verify(body: CodeIn, caller: User) -> dict[str, Any]:
+def mfa_verify(body: CodeIn, caller: User, response: Response) -> dict[str, Any]:
     """Confirms a new authenticator, or raises this session to aal2. Each code works once."""
-    session_id = _interactive(caller)
+    token = _interactive(caller)
     limit(f"mfa:{caller.user_id}", 10, 300)
+    wrong = (400, "That code is not valid. Wait for the next one and try again")
+    try:
+        limit(f"code:{crypto.digest(caller.user_id + body.code).hex()}", 1, 120)  # Supabase accepts a code again while it is valid
+    except HTTPException as exc:
+        raise HTTPException(*wrong) from exc
+    factors = _factors(token)
+    factor = next((f for f in factors if f["status"] == "verified"), None) or next(iter(factors), None)
+    if not factor:
+        raise HTTPException(409, "Set up an authenticator first")
+    try:
+        challenge = _call("POST", f"/factors/{factor['id']}/challenge", {}, token=token)
+        reply = _call("POST", f"/factors/{factor['id']}/verify", {"challenge_id": challenge["id"], "code": body.code}, token=token, default=wrong)
+    except HTTPException as exc:
+        if exc.status_code == 400:
+            with db.service() as conn:
+                _log_everywhere(conn, "auth.mfa_failed", caller.user_id, caller.ip)
+        raise
     with db.service() as conn:
-        user = conn.execute("select * from app.users where id = %s for update", (caller.user_id,)).fetchone()
-        step = int(time.time()) // 30
-        matched = None
-        if user["totp_secret_enc"]:
-            totp = pyotp.TOTP(crypto.decrypt(user["totp_secret_enc"], f"totp:{caller.user_id}"))
-            matched = next((s for s in (step, step - 1) if s > user["totp_last_step"] and pyotp.utils.strings_equal(totp.at(s * 30), body.code)), None)
-        if matched is not None:
-            user = conn.execute("update app.users set totp_last_step = %s, totp_confirmed_at = coalesce(totp_confirmed_at, now()) where id = %s returning *",
-                                (matched, caller.user_id)).fetchone()
-            session = conn.execute("update app.sessions set aal = 'aal2', aal2_at = now() where id = %s and revoked_at is null returning *", (session_id,)).fetchone()
-            if not session:
-                raise HTTPException(401, "Sign in again")
-            db.audit(conn, "auth.mfa_verified", actor=caller.user_id, ip=caller.ip)
-            return _access(user, session)
-        db.audit(conn, "auth.mfa_failed", actor=caller.user_id, ip=caller.ip)
-    raise HTTPException(400, "That code is not valid. Wait for the next one and try again")
+        conn.execute("update app.profiles set mfa_enrolled = true where id = %s", (caller.user_id,))
+        _log_everywhere(conn, "auth.mfa_verified", caller.user_id, caller.ip)
+    return _session(reply, response)[0]
 
 
 @router.post("/password", status_code=204)
 def change_password(body: PasswordChange, caller: User, response: Response) -> None:
     """Ends every session of the user."""
-    _interactive(caller)
+    token = _interactive(caller)
     require_step_up(caller)
+    limit(f"password:{caller.user_id}", 5, 300)
     with db.service() as conn:
-        user = conn.execute("select * from app.users where id = %s", (caller.user_id,)).fetchone()
-        if not verify_password(user["password_hash"], body.current):
-            raise HTTPException(400, "Current password is wrong")
-        conn.execute("update app.users set password_hash = %s where id = %s", (_hasher.hash(body.new), caller.user_id))
-        conn.execute("update app.sessions set revoked_at = now() where user_id = %s and revoked_at is null", (caller.user_id,))
-        db.audit(conn, "auth.password_changed", actor=caller.user_id, ip=caller.ip)
+        email = conn.execute("select email from app.profiles where id = %s", (caller.user_id,)).fetchone()["email"]
+    _password(email, body.current, body.captcha, (400, "Current password is wrong"))  # Supabase does not compare it when changing
+    _set_password(token, body.new)
+    _call("POST", "/logout?scope=global", token=token)
+    with db.service() as conn:
+        conn.execute("update app.profiles set signed_out_before = now() where id = %s", (caller.user_id,))
+        _log_everywhere(conn, "auth.password_changed", caller.user_id, caller.ip)
     response.delete_cookie(COOKIE, path="/api/v1/auth")
+
+
+def _set_password(token: str, password: str) -> None:
+    _call("PUT", "/user", {"password": password}, token=token, on_error={
+        "weak_password": (422, "This password is too weak or known from a leak. Choose another one"), "same_password": (422, "The new password must be different")})
 
 
 # ---------- people ----------
@@ -233,8 +253,8 @@ def change_password(body: PasswordChange, caller: User, response: Response) -> N
 def members(tenant_id: str, caller: User) -> dict[str, Any]:
     with db.service() as conn:
         owner_tenant(conn, caller, tenant_id)
-        rows = conn.execute("""select u.id, u.email, m.role, m.created_at, u.totp_confirmed_at is not null as mfa_enrolled
-                               from app.memberships m join app.users u on u.id = m.user_id where m.tenant_id = %s order by u.email limit 500""", (tenant_id,)).fetchall()
+        rows = conn.execute("""select u.id, u.email, m.role, m.created_at, u.mfa_enrolled, u.last_sign_in_at
+                               from app.memberships m join app.profiles u on u.id = m.user_id where m.tenant_id = %s order by u.email limit 500""", (tenant_id,)).fetchall()
     return {"items": rows, "total": len(rows)}
 
 
@@ -248,7 +268,7 @@ def remove_member(tenant_id: str, user_id: str, caller: User) -> None:
         gone = conn.execute("delete from app.memberships where tenant_id = %s and user_id = %s returning user_id", (tenant_id, user_id)).fetchone()
         if not gone:
             raise HTTPException(404, "Not found")
-        conn.execute("update app.sessions set revoked_at = now() where user_id = %s and revoked_at is null", (user_id,))
+        conn.execute("update app.profiles set signed_out_before = now() where id = %s", (user_id,))
         conn.execute("update app.api_keys set revoked_at = now() where created_by = %s and tenant_id = %s and revoked_at is null", (user_id, tenant_id))
         db.audit(conn, "team.member_removed", tenant_id=tenant_id, actor=caller.user_id, target=user_id, ip=caller.ip)
 
@@ -269,20 +289,36 @@ def invite(body: Invite, caller: User) -> dict[str, Any]:
 
 @router.post("/accept-invite")
 def accept_invite(body: Accept, request: Request, response: Response) -> dict[str, Any]:
+    """A new account chooses its password here. An existing one has to prove itself with its current password."""
     ip = client_ip(request)
     limit(f"invite:{ip}", 20, 300)
-    check_captcha(body.captcha, ip)
     with db.service() as conn:
-        inv = conn.execute("update app.invites set used_at = now() where token_hash = %s and used_at is null and expires_at > now() returning *",
-                           (crypto.digest(body.token),)).fetchone()
-        if not inv:
+        inv = conn.execute("select * from app.invites where token_hash = %s and used_at is null and expires_at > now()", (crypto.digest(body.token),)).fetchone()
+    if not inv:
+        raise HTTPException(400, "This invitation has expired or was already used")
+    limit(f"accept:{inv['id']}", 10, 300)
+    if not inv["prepared_at"]:
+        raise HTTPException(409, "The invitation is being prepared. Try again in a few seconds")
+    if inv["method"] == "login":
+        reply = _password(inv["email"], body.password, body.captcha, (400, "This email already has an account: enter its current password"))
+    else:
+        check_captcha(body.captcha, ip)
+        reply = _new_account(inv, body.password)
+    user_id = reply["user"]["id"]
+    with db.service() as conn:
+        if not conn.execute("update app.invites set used_at = now(), otp_hash = null where id = %s and used_at is null returning id", (inv["id"],)).fetchone():
             raise HTTPException(400, "This invitation has expired or was already used")
-        user = conn.execute("select * from app.users where email = %s", (inv["email"],)).fetchone()
-        if user and not verify_password(user["password_hash"], body.password):
-            raise HTTPException(400, "This email already has an account: enter its current password")
-        if not user:
-            user = conn.execute("insert into app.users (email, password_hash) values (%s, %s) returning *", (inv["email"], _hasher.hash(body.password))).fetchone()
-        conn.execute("insert into app.memberships (user_id, tenant_id, role) values (%s, %s, %s) on conflict (user_id, tenant_id) do nothing",
-                     (user["id"], inv["tenant_id"], inv["role"]))
-        db.audit(conn, "team.invite_accepted", tenant_id=inv["tenant_id"], actor=user["id"], ip=ip)
-        return _new_session(conn, user, response)
+        conn.execute("insert into app.profiles (id, email, last_sign_in_at) values (%s, %s, now()) on conflict (id) do update set last_sign_in_at = now()", (user_id, inv["email"]))
+        conn.execute("insert into app.memberships (user_id, tenant_id, role) values (%s, %s, %s) on conflict (user_id, tenant_id) do nothing", (user_id, inv["tenant_id"], inv["role"]))
+        db.audit(conn, "team.invite_accepted", tenant_id=inv["tenant_id"], actor=user_id, ip=ip)
+    return _session(reply, response)[0]
+
+
+def _new_account(inv: dict[str, Any], password: str) -> dict[str, Any]:
+    """Uses the one-time code the launcher prepared. It works once, so the launcher is asked for the next one before this one is tried:
+    a refused password or a crash in between then only costs the person a few seconds."""
+    with db.service() as conn:
+        conn.execute("update app.invites set method = 'recovery', prepared_at = null, otp_hash = null where id = %s", (inv["id"],))
+    reply = _call("POST", "/verify", {"type": inv["method"], "token_hash": inv["otp_hash"]}, default=(409, "The invitation is being prepared again. Try again in a few seconds"))
+    _set_password(reply["access_token"], password)
+    return reply

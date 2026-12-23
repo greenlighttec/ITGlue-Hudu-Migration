@@ -4,11 +4,13 @@ from __future__ import annotations
 import mimetypes
 import re
 from collections.abc import Iterator
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from .http import ApiError, Client, Gate
+
+if TYPE_CHECKING:
+    from .export import Entry
 
 RELATION_TYPES = {"Asset", "Website", "Procedure", "AssetPassword", "Company", "Article"}
 
@@ -113,10 +115,10 @@ class Hudu(Client):
         self.request("PUT", f"{path}/archive")
 
     # ---------- files ----------
-    def upload(self, kind: str, id: int, file: Path, name: str | None = None) -> dict[str, Any]:
+    def upload(self, kind: str, id: int, file: Entry, name: str | None = None) -> dict[str, Any]:
         if not id:
             raise ValueError("refusing to upload a file without a target")
-        with file.open("rb") as stream:
+        with file.open() as stream:
             return unwrap(self.request("POST", "/uploads", data={"upload[uploadable_id]": str(id), "upload[uploadable_type]": kind},
                                        files={"file": (name or file.name, stream, mimetypes.guess_type(file.name)[0] or "application/octet-stream")}), "upload")
 

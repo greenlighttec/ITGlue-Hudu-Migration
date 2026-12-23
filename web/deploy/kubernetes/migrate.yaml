@@ -1,0 +1,25 @@
+# Creates and updates the tables. Before applying a new version: kubectl -n hudutools delete job migrate --ignore-not-found
+apiVersion: batch/v1
+kind: Job
+metadata: {name: migrate, namespace: hudutools}
+spec:
+  backoffLimit: 6
+  template:
+    metadata: {labels: {app: migrate}}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: migrate
+          image: hudutools-backend
+          imagePullPolicy: IfNotPresent
+          command: [hudutools, migrate]
+          envFrom: [{configMapRef: {name: settings}}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {memory: 512Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: secrets, mountPath: /secrets, readOnly: true}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: secrets, secret: {secretName: hudutools, defaultMode: 0440, items: [{key: supabase_secret_key, path: supabase_secret_key}, {key: db_ca.crt, path: db_ca.crt}, {key: db_owner_password, path: db_owner_password}, {key: db_api_password, path: db_api_password}, {key: db_launcher_password, path: db_launcher_password}]}}

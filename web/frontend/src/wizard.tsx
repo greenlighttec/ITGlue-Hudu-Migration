@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type Json, type Page } from "./api";
-import { Action, Check, Field, Form, go, Notice, SchemaFields, Text, time, useApi } from "./ui";
+import { Action, Check, Field, Form, go, Notice, SchemaFields, Text, time, useApi, List } from "./ui";
 
 const STEPS = ["Connect", "Choose", "Check and start"];
 
@@ -93,11 +93,23 @@ export function ReconnectForm({ connection, done }: { connection: Json; done: ()
   </Form>;
 }
 
-export function Connection({ id }: { id: string }) {
+const KINDS: [string, string][] = [["organizations", "Organizations"], ["", "Everything"], ["locations", "Locations"], ["contacts", "Contacts"], ["configurations", "Configurations"], ["flexible_assets", "Flexible assets"], ["documents", "Documents"], ["passwords", "Passwords"], ["domains", "Websites"]];
+const Tabs = ({ id, tab }: { id: string; tab: string }) => <nav className="tabs">{[["", "Keys"], ["items", "Clients and items"]].map(([k, l]) => <a key={k} href={`#/connections/${id}${k && `/${k}`}`} aria-current={tab === k ? "page" : undefined}>{l}</a>)}</nav>;
+
+function Items({ id, hudu }: { id: string; hudu: string }) {
+  const [kind, setKind] = useState("organizations");
+  return <List path={`/connections/${id}/items`} search filters={{ kind }} empty="Nothing has been moved yet"
+    tools={<select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value)}>{KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>}
+    columns={[{ key: "name", title: "Name", show: (r) => (r.url ? <a href={r.url.startsWith("/") ? hudu + r.url : r.url} target="_blank" rel="noreferrer">{r.name}</a> : r.name) }, { key: "hudu_type", title: "In Hudu" }, { key: "origin", title: "How", show: (r) => ({ created: "Created", matched: "Was already there", embedded: "Part of an asset" })[r.origin as string] },
+      { key: "itg_id", title: "IT Glue id" }, { key: "updated_at", title: "When", show: (r) => time(r.updated_at) }]} />;
+}
+
+export function Connection({ id, tab }: { id: string; tab: string }) {
   const { data, error, reload } = useApi(`/connections/${id}`);
   if (!data) return <main><Notice>{error}</Notice></main>;
   const expired = new Date(data.keys_expire_at) <= new Date();
-  return <main><h1>{data.name}</h1><dl><dt>Hudu</dt><dd><a href={data.hudu_url} target="_blank" rel="noreferrer">{data.hudu_url}</a></dd><dt>IT Glue region</dt><dd>{data.itglue_region.toUpperCase()}</dd><dt>Keys</dt><dd>{expired ? "Deleted" : `Kept until ${time(data.keys_expire_at)}`}</dd></dl>
+  if (tab === "items") return <main><h1>{data.name}</h1><Tabs id={id} tab={tab} /><Items id={id} hudu={data.hudu_url} /></main>;
+  return <main><h1>{data.name}</h1><Tabs id={id} tab={tab} /><dl><dt>Hudu</dt><dd><a href={data.hudu_url} target="_blank" rel="noreferrer">{data.hudu_url}</a></dd><dt>IT Glue region</dt><dd>{data.itglue_region.toUpperCase()}</dd><dt>Keys</dt><dd>{expired ? "Deleted" : `Kept until ${time(data.keys_expire_at)}`}</dd></dl>
     <p><a href={`#/runs?connection=${id}`}>Migrations with this connection</a></p>
     {!expired && <Action label="Delete the keys now" tone="danger" run={async () => { await api.del(`/connections/${id}/keys`); reload(); }} />}
     <h2>Replace the keys</h2><ReconnectForm connection={data} done={reload} /></main>;

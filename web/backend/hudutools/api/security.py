@@ -4,7 +4,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
@@ -12,11 +12,10 @@ import jwt
 from fastapi import Depends, HTTPException, Request
 from psycopg import Connection
 
-from .. import crypto
+from .. import crypto, supabase
 from ..config import env
 from . import db
 
-ACCESS_TTL = 10 * 60
 STEP_UP_TTL = 15 * 60
 API_KEY_PREFIX = "hdt"
 
@@ -26,6 +25,7 @@ class Caller:
     user_id: str
     claims: dict[str, Any]
     ip: str
+    token: str = field(default="", repr=False)  # the caller's own Supabase token; empty for API keys
 
     def tx(self) -> Any:
         return db.tx("authenticated", self.claims)
@@ -80,11 +80,29 @@ def _from_api_key(key: str) -> dict[str, Any]:
     return crypto.verify(token, "user")
 
 
+def user_claims(token: str) -> dict[str, Any]:
+    """Verifies a Supabase token and reduces it to what authorization uses. Nothing a user can edit (user_metadata) gets through."""
+    verified = supabase.verify(token)
+    methods = [m for m in verified.get("amr") or [] if isinstance(m, dict) and m.get("timestamp")]
+    began = min((m["timestamp"] for m in methods), default=verified["iat"])
+    with db.service() as conn:
+        profile = conn.execute("select extract(epoch from date_trunc('second', signed_out_before)) as cutoff from app.profiles where id = %s", (verified["sub"],)).fetchone()
+    if not profile:
+        raise HTTPException(403, "This account has no access. Ask an owner for an invitation")
+    if profile["cutoff"] and began <= profile["cutoff"]:  # tokens know full seconds only, so the whole second of the cutoff is out
+        raise HTTPException(401, "Session ended, sign in again")
+    claims = {"sub": verified["sub"], "role": "authenticated", "aal": verified.get("aal", "aal1"), "session_id": verified["session_id"]}
+    if claims["aal"] == "aal2":
+        claims["aal2_at"] = max((m["timestamp"] for m in methods if m.get("method") == "totp"), default=0)
+    return claims
+
+
 def current_caller(request: Request) -> Caller:
     ip = client_ip(request)
     token = bearer(request)
+    is_key = token.startswith(API_KEY_PREFIX + "_")
     try:
-        claims = _from_api_key(token) if token.startswith(API_KEY_PREFIX + "_") else crypto.verify(token, "user")
+        claims = _from_api_key(token) if is_key else user_claims(token)
     except jwt.InvalidTokenError as exc:
         limit(f"badtoken:{ip}", 60, 300)
         raise HTTPException(401, "Session expired, sign in again") from exc
@@ -92,7 +110,7 @@ def current_caller(request: Request) -> Caller:
         limit(f"badtoken:{ip}", 60, 300)
         raise
     limit(f"user:{claims['sub']}", 600, 60)
-    return Caller(claims["sub"], claims, ip)
+    return Caller(claims["sub"], claims, ip, "" if is_key else token)
 
 
 User = Annotated[Caller, Depends(current_caller)]

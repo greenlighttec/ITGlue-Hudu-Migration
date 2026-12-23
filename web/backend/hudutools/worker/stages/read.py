@@ -10,7 +10,7 @@ from ..text import WITHOUT_COUNTERPART, kind_of
 
 def in_scope(ctx: Context, row: dict[str, Any]) -> bool:
     wanted = ctx.once("scope", lambda: {str(i) for i in ctx.options.organization_ids})
-    return not wanted or str(row["attributes"].get("organization-id")) in wanted
+    return not wanted or str(row["id"] if row["type"] == "organizations" else row["attributes"].get("organization-id")) in wanted
 
 
 def read_all(ctx: Context, stage: Stage, kind: str, resource: str, *, scoped: bool = True, add: dict[str, Any] | None = None, **params: Any) -> None:
@@ -24,7 +24,7 @@ def read_all(ctx: Context, stage: Stage, kind: str, resource: str, *, scoped: bo
         for row in rows:
             row["attributes"].update(add or {})
         keep = [r for r in rows if not scoped or in_scope(ctx, r)]
-        ctx.store.put_raw(kind, keep)
+        ctx.store.put_raw(kind, keep, f"{mark}#{number}")
         stage.count("total", len(keep))
         stage.count("done", len(keep))
         return pages
@@ -35,11 +35,7 @@ def read_all(ctx: Context, stage: Stage, kind: str, resource: str, *, scoped: bo
 
 
 def organizations(ctx: Context, stage: Stage) -> None:
-    read_all(ctx, stage, "organizations", "organizations", scoped=False)
-    if ctx.options.organization_ids:
-        wanted = {str(i) for i in ctx.options.organization_ids}
-        with ctx.store.lock:
-            ctx.store.db.execute(f"delete from raw where kind = 'organizations' and id not in ({','.join('?' * len(wanted))})", tuple(wanted))
+    read_all(ctx, stage, "organizations", "organizations")
 
 
 def types(ctx: Context, stage: Stage) -> None:

@@ -4,13 +4,42 @@ Moves IT Glue into Hudu. You give it the address and API key of Hudu and an API 
 
 ## Install
 
-Needs Docker with Compose 2.24 or later, and a proxy with a TLS certificate in front. Per migration, plan 2 GB of memory and free disk of twice the size of the IT Glue export.
+You need a Supabase project, a proxy with a TLS certificate, and either Docker with Compose 2.24 or later, or a Kubernetes cluster. Per migration, plan 2 GB of memory. The export stays in Supabase Storage, so its size does not matter to your server.
+
+### 1. Supabase
+
+A paid plan or your own installation of Supabase. In a project used for nothing else:
+
+| Where | Set |
+|---|---|
+| Project Settings, JWT Keys | ES256 as the current key. Tokens signed with the old shared secret are refused. |
+| Authentication, Sign In / Providers | Allow new users to sign up: off. Anonymous sign-ins: off. Email: on, at least 12 characters. |
+| Authentication, Multi-Factor | TOTP on, both enroll and verify |
+| Authentication, Sessions | Access token 600 seconds. Time-box sessions: 168 hours. |
+| Authentication, Attack Protection | Captcha protection on, Cloudflare Turnstile, with your secret key |
+| Authentication, Emails | Link and code expiry: 1800 seconds |
+| Integrations, Data API | Off. This tool does not use it. |
+
+Invitations are links you pass on yourself. Supabase sends no email.
+
+### 2. Settings and secrets
 
 ```bash
 ./setup.sh
 ```
 
-This makes `secrets/` and `.env`. Edit `.env`, put the Turnstile secret key in `secrets/turnstile_secret`, then:
+This makes `.env` and `secrets/`. Edit `.env`, then fill the four files it left empty:
+
+| File | From |
+|---|---|
+| `secrets/supabase_secret_key` | Project Settings, API Keys, a secret key |
+| `secrets/db_owner_password` | The database password |
+| `secrets/db_ca.crt` | Database, Settings, SSL: download the certificate. Also turn on *Enforce SSL*. |
+| `secrets/turnstile_secret` | Cloudflare Turnstile |
+
+Back up `secrets/data_key`. Without it the stored API keys, exports and logs cannot be read.
+
+### 3a. Docker
 
 ```bash
 docker compose up -d --build
@@ -20,7 +49,29 @@ docker compose up -d --build
 docker compose run --rm migrate hudutools create-owner --tenant "Example MSP" --email owner@example.com
 ```
 
-Back up `secrets/data_key` and the database. Without that file the stored API keys cannot be read.
+### 3b. Kubernetes
+
+Every migration is a Job. When no node has room its pod waits, and a cluster autoscaler adds a node; after 30 minutes it is tried again. The API has its own autoscaling, which needs metrics-server.
+
+1. Build and push both images, and set their names in `deploy/kubernetes/kustomization.yaml`.
+2. Fill `deploy/kubernetes/settings.env`. It has the same settings as `.env`.
+3. Create the secret and apply:
+
+```bash
+kubectl apply -f deploy/kubernetes/namespaces.yaml
+```
+
+```bash
+kubectl -n hudutools create secret generic hudutools --from-file=secrets/
+```
+
+```bash
+kubectl apply -k deploy/kubernetes
+```
+
+The first owner is created from a machine with `.env` and `secrets/`, with the Docker command above. Put your Ingress with TLS in front of the Service `web`, port 8080. The network must enforce NetworkPolicy. If a private registry needs a login, allow secrets in the quota of `hudutools-workers` and set the pull secret there.
+
+Moving from Docker to Kubernetes later needs no change of data: use the same Supabase project and the same `secrets/`. Stop the Docker launcher first.
 
 ### Settings of the installation (`.env`)
 
@@ -28,6 +79,11 @@ These are for the operator and have no page or API endpoint.
 
 | Setting | Default | Purpose |
 |---|---|---|
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | - | The project, and its publishable key |
+| `SUPABASE_JWT_ISSUER` | `SUPABASE_URL` + `/auth/v1` | Only when tokens name another address |
+| `DB_HOST`, `DB_PORT` | -, 5432 | The database: direct connection or session pooler |
+| `DB_USER_SUFFIX` | - | For the pooler: a dot and the project reference |
+| `DB_SSLMODE` | `verify-full` | Other values only for tests |
 | `PUBLIC_URL` | - | Address people open. Used in invitation links. |
 | `LISTEN` | `127.0.0.1:8080` | Address and port for your TLS proxy |
 | `TRUSTED_PROXY` | `172.16.0.0/12` | Range of the proxy whose `X-Forwarded-For` is believed |
@@ -36,7 +92,9 @@ These are for the operator and have no page or API endpoint.
 | `CORS_ORIGINS` | - | Other web pages that may call the API, comma separated |
 | `MAX_WORKERS` | 8 | Migrations at the same time, all tenants together |
 | `WORKER_MEMORY_MB`, `WORKER_CPUS` | 2048, 2 | Limits of one migration container |
-| `KEY_RETENTION_DAYS` | 14 | Days until stored API keys and saved progress are deleted |
+| `WORKER_DISK_GB` | 10 | Kubernetes only: working space of one migration. Must hold the largest attachments being uploaded at the same time. |
+| `KEY_RETENTION_DAYS` | 14 | Days until stored API keys and the copy of the IT Glue data are deleted |
+| `LOG_RETENTION_DAYS` | 90 | Days until logs of migrations are deleted |
 | `PRIVATE_HUDU_HOSTS` | - | Hudu servers on your own network, comma separated |
 
 ### Commands for the operator
@@ -84,7 +142,7 @@ The tools, and the latest migrations. Every row opens. API: `GET /tools`, `GET /
 
 ![Start checks](images/checks.png)
 
-They change nothing. They look at the backup confirmation, both keys, archived companies that block names, layouts that look alike, the amount of data and the disk. When all pass and *Self-driving* is on, the migration starts by itself. Otherwise it waits and asks:
+They change nothing. They look at the backup confirmation, both keys, archived companies that block names, layouts that look alike, the amount of data and the storage. When all pass and *Self-driving* is on, the migration starts by itself. Otherwise it waits and asks:
 
 ![Layout choice](images/layout-choice.png)
 
@@ -112,12 +170,24 @@ Everything that needs a person, with links to both systems. API: `GET /runs/{id}
 
 `itglue-NN` threads read, `hudu-NN` threads write, both at the same time. Cost is the busy time of a thread times the rate of the tenant when the run started. Waiting for a rate limit is free. API: `GET /runs/{id}/threads`.
 
+### Log
+
+![Log](images/log.png)
+
+What each container did, for finding the cause of a problem. Needs a sign-in with two steps; API keys cannot read it. API: `GET /runs/{id}/logs`, `/runs/{id}/logs/{attempt}`.
+
+### Clients and items
+
+![Clients and items](images/connection-items.png)
+
+Settings, Connections, a connection, *Clients and items*: what became what, with links to Hudu. It is kept after the keys are deleted, so that a later migration knows it. API: `GET /connections/{id}/items?kind=organizations`.
+
 ### Settings
 
 | Page | Purpose | API |
 |---|---|---|
 | Connections | See, replace or delete stored keys | `GET /connections`, `PUT` and `DELETE /connections/{id}/keys` |
-| People (owners) | Invite and remove. Links work once, for 30 minutes. | `/auth/invites`, `/auth/tenants/{id}/members` |
+| People (owners) | Invite and remove, last sign-in. Links work once, for 30 minutes, and are ready a few seconds after you make them. | `/auth/invites`, `/auth/tenants/{id}/members` |
 | API keys (owners) | Keys for other systems, with scopes and an end date | `/api-keys` |
 | Audit log (owners) | Who did what | `GET /audit` |
 | Password | Change it. Signs you out everywhere. | `POST /auth/password` |
@@ -225,7 +295,7 @@ Lists return `items`, `total`, `limit` and `offset`; `limit` is 200 at most. Too
 
 ## Demo and tests
 
-The demo has its own project and database and uses invented data. It stands in for IT Glue and Hudu.
+The demo needs only Docker. It has its own local Supabase, uses invented data and stands in for IT Glue and Hudu.
 
 ```bash
 ./demo.sh
@@ -233,7 +303,8 @@ The demo has its own project and database and uses invented data. It stands in f
 
 | Tests | Command |
 |---|---|
-| Engine, API | `cd backend && TEST_DB_PORT=55432 uv run pytest -n 8` |
-| Database rules | `db/tests/run.sh` (build `db/tests` as `hudutools-pgtap` first) |
-| Crash and repeat, in containers | `./demo.sh`, then `cd backend && uv run python tests/e2e_resume.py` |
+| Engine, API, Storage, sign-in | `supabase/test.sh up`, then `cd backend && uv run pytest -n 4` |
+| Database rules | `supabase/test.sh up`, then `db/tests/run.sh` |
+| Crash and repeat, on Docker | `MOCK_SCALE=50 ./demo.sh`, then `uv run --project backend python backend/tests/e2e_resume.py` |
+| Crash and repeat, on Kubernetes | `MOCK_SCALE=50 ./demo.sh`, then `deploy/kubernetes/test/run.sh` |
 | Browser, makes the pictures above | `./demo.sh`, then `cd frontend && npm run e2e` |

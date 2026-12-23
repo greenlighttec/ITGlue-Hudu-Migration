@@ -1,0 +1,8 @@
+# The demo has private addresses. Real migrations reach public ones only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: demo, namespace: hudutools-workers}
+spec:
+  podSelector: {matchLabels: {app: hudutools-worker}}
+  policyTypes: [Egress]
+  egress: [{to: [{ipBlock: {cidr: 172.16.0.0/12}}], ports: [{port: 8000}, {port: 9000}]}]

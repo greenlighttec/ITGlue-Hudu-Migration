@@ -23,7 +23,7 @@ class KeysExpired(Exception):
 
 class Reporter:
     def __init__(self, base: str, token: str) -> None:
-        self.http = httpx.Client(base_url=f"{base}/api/v1/worker", timeout=30, trust_env=False)
+        self.http = httpx.Client(base_url=f"{base}/worker", timeout=30, trust_env=False)
         self.token = token
         self.lost = False
         self.stages: list[Stage] = []
@@ -42,6 +42,8 @@ class Reporter:
                     raise KeysExpired
                 if reply.status_code in (401, 409):
                     self.lost = True
+                    if self.ctx:
+                        self.ctx.stop.set()
                     raise RunLost(f"{reply.status_code}: {reply.json().get('detail')}")
                 problem = f"status {reply.status_code}"
             except httpx.HTTPError as exc:
@@ -85,12 +87,13 @@ class Reporter:
                     if not ctx.issues:
                         return
 
-    def finish(self, status: str, error: str | None = None) -> None:
+    def close(self) -> None:
         self._stop.set()
         if self._thread:
             self._thread.join(60)
-        if self.lost:
-            return
-        if self.ctx:
+        if self.ctx and not self.lost:
             self.send()
-        self.call("POST", "/finish", {"status": status, "error": error})
+
+    def finish(self, status: str, error: str | None = None) -> None:
+        if not self.lost:
+            self.call("POST", "/finish", {"status": status, "error": error})

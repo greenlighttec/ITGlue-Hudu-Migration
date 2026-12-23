@@ -1,0 +1,105 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: hudutools}
+spec:
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: api
+          image: hudutools-backend
+          imagePullPolicy: IfNotPresent
+          envFrom: [{configMapRef: {name: settings}}]
+          ports: [{containerPort: 8000}]
+          readinessProbe: {httpGet: {path: /api/v1/health, port: 8000}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /api/v1/health, port: 8000}, periodSeconds: 20, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {memory: 512Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: secrets, mountPath: /secrets, readOnly: true}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: secrets, secret: {secretName: hudutools, defaultMode: 0440, items: [{key: db_ca.crt, path: db_ca.crt}, {key: db_api_password, path: db_api_password}, {key: data_key, path: data_key}, {key: jwt_private.pem, path: jwt_private.pem}, {key: jwt_public.pem, path: jwt_public.pem}, {key: turnstile_secret, path: turnstile_secret}]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: hudutools}
+spec: {selector: {app: api}, ports: [{port: 8000}]}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: api, namespace: hudutools}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: api}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}}]
+---
+# For migrations only. Holds the Supabase secret key for links to files.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: worker-api, namespace: hudutools}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: worker-api}}
+  template:
+    metadata: {labels: {app: worker-api}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: worker-api
+          image: hudutools-backend
+          imagePullPolicy: IfNotPresent
+          command: [uvicorn, hudutools.api.internal:app, --host, 0.0.0.0, --port, "8000", --no-server-header, --no-access-log]
+          envFrom: [{configMapRef: {name: settings}}]
+          ports: [{containerPort: 8000}]
+          readinessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 20, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {memory: 512Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: secrets, mountPath: /secrets, readOnly: true}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: secrets, secret: {secretName: hudutools, defaultMode: 0440, items: [{key: db_ca.crt, path: db_ca.crt}, {key: db_api_password, path: db_api_password}, {key: data_key, path: data_key}, {key: jwt_private.pem, path: jwt_private.pem}, {key: jwt_public.pem, path: jwt_public.pem}, {key: supabase_secret_key, path: supabase_secret_key}]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: worker-api, namespace: hudutools}
+spec: {selector: {app: worker-api}, ports: [{port: 8000}]}
+---
+# Put your Ingress or load balancer with TLS in front of the Service web, port 8080. TRUSTED_PROXY is the range its pods have.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: hudutools}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: web
+          image: hudutools-web
+          imagePullPolicy: IfNotPresent
+          env: [{name: TRUSTED_PROXY, value: 10.0.0.0/8}]
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 20, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {memory: 128Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: hudutools}
+spec: {selector: {app: web}, ports: [{port: 8080}]}

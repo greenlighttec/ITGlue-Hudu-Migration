@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type Json } from "./api";
+import { Captcha } from "./account";
 import { Action, Check, Field, Form, List, Notice, Status, Text, time } from "./ui";
 
 export function Settings({ tenant, me, tab }: { tenant: Json; me: Json; tab: string }) {
@@ -23,7 +24,7 @@ function People({ tenant, me }: { tenant: Json; me: Json }) {
   const [role, setRole] = useState("member");
   const [link, setLink] = useState("");
   const [turn, setTurn] = useState(0);
-  return <><List key={turn} path={`/auth/tenants/${tenant.id}/members`} columns={[{ key: "email", title: "Email" }, { key: "role", title: "Role" }, { key: "mfa", title: "Two-step sign-in", show: (r) => <Status value={r.mfa_enrolled ? "ok" : "warning"} /> },
+  return <><List key={turn} path={`/auth/tenants/${tenant.id}/members`} columns={[{ key: "email", title: "Email" }, { key: "role", title: "Role" }, { key: "mfa", title: "Two-step sign-in", show: (r) => <Status value={r.mfa_enrolled ? "ok" : "warning"} /> }, { key: "last_sign_in_at", title: "Last sign-in", show: (r) => time(r.last_sign_in_at) || "never" },
     { key: "x", title: "", show: (r) => r.id !== me.id && <Action label="Remove" tone="danger" run={async () => { await api.del(`/auth/tenants/${tenant.id}/members/${r.id}`); setTurn(turn + 1); }} /> }]} />
     <h2>Invite someone</h2><Form label="Create invitation" submit={async () => { setLink((await api.post("/auth/invites", { tenant_id: tenant.id, email, role })).link); setEmail(""); }}>
       <Text label="Email" type="email" required value={email} set={setEmail} /><Field label="Role"><select value={role} onChange={(e) => setRole(e.target.value)}><option value="member">Member: runs migrations</option><option value="owner">Owner: also people, API keys and audit log</option></select></Field></Form>
@@ -47,6 +48,7 @@ function ApiKeys({ tenant }: { tenant: Json }) {
 function Password() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
-  return <Form label="Change password" submit={async () => { await api.post("/auth/password", { current, new: next }); location.reload(); }}><p>You are signed out everywhere afterwards.</p>
-    <Text label="Current password" type="password" autoComplete="current-password" required value={current} set={setCurrent} /><Text label="New password" type="password" autoComplete="new-password" minLength={12} required value={next} set={setNext} help="At least 12 characters" /></Form>;
+  const [captcha, setCaptcha] = useState("");
+  return <Form label="Change password" submit={async () => { await api.post("/auth/password", { current, new: next, captcha }); location.reload(); }}><p>You are signed out everywhere afterwards.</p>
+    <Text label="Current password" type="password" autoComplete="current-password" required value={current} set={setCurrent} /><Text label="New password" type="password" autoComplete="new-password" minLength={12} maxLength={72} required value={next} set={setNext} help="12 to 72 characters" /><Captcha set={setCaptcha} /></Form>;
 }

@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import re
 import threading
-from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from .. import layouts
 from ..engine import Context, ItemProblem, Stage, StageFailed
-from ..export import open_export
+from ..export import Entry, open_export
 from ..hudu import field_key, path_of
 from ..store import Item
 from ..text import file_key, kind_of, norm
+from .documents import html_file
 from .entities import company_name, display_name, itglue_url
 
 
@@ -27,7 +28,7 @@ class Uploads:
     def key(kind: Any, id: Any, name: Any) -> tuple[str, str, str]:
         return str(kind), str(id), str(name or "").lower()
 
-    def put(self, item: Item, file: Path) -> tuple[str | None, bool]:
+    def put(self, item: Item, file: Entry) -> tuple[str | None, bool]:
         key = self.key(item.hudu_type, item.hudu_id, file.name)
         with self.lock:
             if key in self.known:
@@ -48,7 +49,7 @@ def attachments(ctx: Context, stage: Stage) -> None:
     done = uploads(ctx)
     names = ctx.once("attachment_names", dict)
 
-    def work(row: tuple[str, str, Path]) -> str:
+    def work(row: tuple[str, str, Entry]) -> str:
         folder, itg_id, file = row
         kind = kind_of(folder) or "flexible_assets"
         item = ctx.store.item(kind, itg_id)
@@ -68,8 +69,8 @@ def _attachment_links(ctx: Context, stage: Stage) -> None:
     marks = re.compile(r"/(?:attachments|files)/\d+")
     needed: list[tuple[str, str]] = []
     for item in ctx.store.items("documents"):
-        folder = inside_folder(export.root, item)
-        if folder and any(marks.search(p.read_text(encoding="utf-8", errors="replace")) for p in folder.glob("*.htm*")):
+        page = html_file(export, PurePosixPath(item.extra["folder"])) if item.extra.get("folder") else None
+        if page and marks.search(page.read_text()):
             needed.append(("documents", item.itg_id))
     needed += [("flexible_assets", a["id"]) for a in ctx.store.raw("flexible_assets") if marks.search(str([v for v in (a["attributes"].get("traits") or {}).values() if isinstance(v, str)]))]
 
@@ -82,15 +83,10 @@ def _attachment_links(ctx: Context, stage: Stage) -> None:
     ctx.each(stage, ctx.read_pool, needed, fetch, name=lambda r: f"attachment links of {r[0]} {r[1]}", key=lambda r: f"links-{r[0]}-{r[1]}")
 
 
-def inside_folder(root: Path, item: Item) -> Path | None:
-    folder = root / item.extra["folder"] if item.extra.get("folder") else None
-    return folder if folder and folder.is_dir() else None
-
-
 def upload_fields(ctx: Context, stage: Stage) -> None:
     export = open_export(ctx)
     folders = export.upload_field_files()
-    by_record: dict[str, list[Path]] = {}
+    by_record: dict[str, list[Entry]] = {}
     for _folder, itg_id, file in export.attachment_files():
         by_record.setdefault(itg_id, []).append(file)
     types = {t["id"]: t["attributes"]["name"] for t in ctx.store.raw("flexible_asset_types")}
@@ -120,13 +116,13 @@ def upload_fields(ctx: Context, stage: Stage) -> None:
              company=lambda r: company_name(r[0]), url=lambda r: itglue_url(r[0]))
 
 
-def best_file(value: dict[str, Any], record_id: str, files: list[Path]) -> Path | None:
+def best_file(value: dict[str, Any], record_id: str, files: list[Entry]) -> Entry | None:
     """The exported file of an upload field. Needs the same name (allowing for what the export changes in names) and, when several
     match, something that ties the file to this record. Without a clear winner nothing is chosen."""
     wanted = unquote(str(value["name"]))
     file_id = (m := re.search(r"/files/(\d+)", str(value.get("url")))) and m[1]
     size = int(value["size"]) if str(value.get("size") or "").isdigit() else None
-    scored: list[tuple[int, Path]] = []
+    scored: list[tuple[int, Entry]] = []
     for f in dict.fromkeys(files):
         if f.name.lower() == wanted.lower():
             score = 10
@@ -138,7 +134,7 @@ def best_file(value: dict[str, Any], record_id: str, files: list[Path]) -> Path 
             continue
         score += 40 if record_id in f.parts else 0
         score += 40 if file_id and f.name.startswith(f"{file_id}-") else 0
-        score += 20 if size is not None and f.stat().st_size == size else 0
+        score += 20 if size is not None and f.size == size else 0
         scored.append((score, f))
     scored.sort(key=lambda s: -s[0])
     if not scored or (len(scored) > 1 and scored[0][0] == scored[1][0]):
@@ -149,7 +145,7 @@ def best_file(value: dict[str, Any], record_id: str, files: list[Path]) -> Path 
 def certificates(ctx: Context, stage: Stage) -> None:
     """SSL certificates of the export, into the layout of HuduCertificateBot (https://github.com/JohnDuprey/HuduCertificateBot)."""
     export = open_export(ctx)
-    files = [p for p in export.root.iterdir() if p.suffix.lower() == ".csv" and "ssl" in p.name.lower()]
+    files = [e for e in export.lists() if "ssl" in e.name.lower()]
     rows = export.rows(files[0].name) if len(files) == 1 else []
     if len(files) > 1:
         raise StageFailed(f"The export has several SSL lists: {', '.join(p.name for p in files)}")

@@ -117,7 +117,8 @@ class Context:
     itglue: ITGlue
     hudu: Hudu
     store: Store
-    folder: Path
+    folder: Path   # scratch space on the container's own disk
+    files: Any     # Cloud: files in Storage
     read_pool: Pool
     write_pool: Pool
     itglue_web: tuple[str, ...] = ()

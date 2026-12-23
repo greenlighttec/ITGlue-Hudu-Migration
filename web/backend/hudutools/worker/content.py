@@ -5,7 +5,8 @@ import io
 import re
 import warnings
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 import lxml.html
@@ -13,6 +14,9 @@ from lxml import etree
 from PIL import Image, UnidentifiedImageError
 
 from .store import Store
+
+if TYPE_CHECKING:
+    from .export import Entry, Export
 
 ITGLUE_HOST = r"[a-z0-9-]+(?:\.[a-z0-9-]+)?\.itglue\.com"
 KEEP_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif"}
@@ -113,7 +117,7 @@ def is_blank(body: lxml.html.HtmlElement) -> bool:
     return not body.text_content().strip() and next(body.iter("img", "iframe", "video"), None) is None
 
 
-def load_image(path: Path) -> tuple[str, bytes, str]:
+def load_image(path: Entry) -> tuple[str, bytes, str]:
     """Returns name, bytes and type in a format Hudu shows. Raises ValueError when the file is not a usable image."""
     data = path.read_bytes()
     try:
@@ -133,19 +137,10 @@ def load_image(path: Path) -> tuple[str, bytes, str]:
         raise ValueError("the file is not an image that can be read") from exc
 
 
-def inside(base: Path, relative: str) -> Path | None:
-    """The file at `relative`, unless it leaves the export folder."""
-    try:
-        path = (base / relative).resolve()
-    except (OSError, ValueError):
-        return None
-    return path if path.is_file() else None
-
-
-def article_images(body: lxml.html.HtmlElement, html_file: Path, export: Path, links: Links, upload: Callable[[Path], str]) -> list[str]:
+def article_images(body: lxml.html.HtmlElement, html_file: Entry, export: Export, links: Links, upload: Callable[[Entry], str]) -> list[str]:
     """Uploads the images of an article and points <img> at them. Returns the problems."""
     problems: list[str] = []
-    folder = html_file.parent
+    folder = html_file.path.parent
     for img in body.iter("img"):
         src = (img.get("src") or "").strip()
         if not src or src.startswith("data:"):
@@ -154,10 +149,10 @@ def article_images(body: lxml.html.HtmlElement, html_file: Path, export: Path, l
         if absolute and not links.is_itglue(src):
             continue  # hosted elsewhere, still works
         candidates = [] if absolute else [img.get("data-src-original") or "", src]
-        found = next((p for c in candidates if c and (p := inside(folder, unquote(c.split("?")[0]).replace("\\", "/")))), None)
+        found = next((e for c in candidates if c and (e := export.file(folder / PurePosixPath(unquote(c.split("?")[0]).replace("\\", "/"))))), None)
         if not found and (m := re.search(r"/images/(\d+)", src)):
-            found = next((p for p in sorted(folder.rglob(f"{m[1]}*")) if p.is_file()), None)
-        if not found or not found.is_relative_to(export.resolve()):
+            found = next((e for e in export.under(folder) if e.name.startswith(m[1])), None)
+        if not found:
             problems.append(f"image not in the export: {src[:200]}")
             continue
         try:
@@ -169,4 +164,4 @@ def article_images(body: lxml.html.HtmlElement, html_file: Path, export: Path, l
     return problems
 
 
-__all__ = ["Links", "article_images", "inside", "is_blank", "load_image", "parse", "render"]
+__all__ = ["Links", "article_images", "is_blank", "load_image", "parse", "render"]

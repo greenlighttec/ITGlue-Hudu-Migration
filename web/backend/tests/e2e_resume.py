@@ -1,5 +1,6 @@
 """Against the running demo stack: kill the migration container halfway, let the launcher recover, compare with a clean result, then
-run the whole migration again. Neither may create anything twice.   python tests/e2e_resume.py"""
+run the whole migration again. Neither may create anything twice.   python tests/e2e_resume.py
+deploy/kubernetes/test/run.sh uses it too, with other addresses and another way to kill."""
 from __future__ import annotations
 
 import json
@@ -13,7 +14,9 @@ import httpx
 import pyotp
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:8090") + "/api/v1"
-COMPOSE = ["docker", "compose", "-f", "compose.yaml", "-f", "compose.demo.yaml"]
+HUDU = os.environ.get("HUDU_URL", "http://mock:9000")
+KILL = os.environ.get("KILL", "docker kill hudutools-run-{run}")
+COMPOSE = ["./demo.sh", "compose"]
 
 
 def sh(*args: str, **env: str) -> str:
@@ -38,7 +41,7 @@ def main() -> None:
     secret = call("POST", "/auth/mfa/enroll")["secret"]
     http.headers["Authorization"] = "Bearer " + call("POST", "/auth/mfa/verify", {"code": pyotp.TOTP(secret).now()})["access_token"]
     tenant = call("GET", "/auth/me")["tenants"][0]["id"]
-    connection = call("POST", "/connections", {"tenant_id": tenant, "name": "Demo", "hudu_url": "http://mock:9000", "hudu_key": "hudu-example-key-000", "itglue_region": "us", "itglue_key": "ITG.example-key-000"})
+    connection = call("POST", "/connections", {"tenant_id": tenant, "name": "Demo", "hudu_url": HUDU, "hudu_key": "hudu-example-key-000", "itglue_region": "us", "itglue_key": "ITG.example-key-000"})
     options = {"backup_confirmed": True, "hudu_threads": 2, "itglue_threads": 2, "layout_decisions": {"flexible:11": {"action": "separate"}}}
 
     def wait(run: str, until: set[str], seconds: int = 100) -> dict:
@@ -55,9 +58,11 @@ def main() -> None:
 
     ended = {"succeeded", "completed_with_issues", "failed", "needs_input"}
     first = start()
-    while call("GET", f"/runs/{first}")["totals"].get("created", 0) < 20:
+    end = time.monotonic() + 60
+    while (row := call("GET", f"/runs/{first}"))["totals"].get("created", 0) < 20:
+        assert row["status"] not in ended and time.monotonic() < end, row
         time.sleep(0.2)
-    sh("docker", "kill", f"hudutools-run-{first}")
+    sh(*KILL.format(run=first).split())
     before = len(hudu()["assets"])
     row = wait(first, ended)
     print("killed with", before, "assets in Hudu; then:", row["status"], "after", row["attempts"], "containers")

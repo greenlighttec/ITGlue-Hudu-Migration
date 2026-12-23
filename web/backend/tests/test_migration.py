@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from conftest import FakeCloud
 from hudutools.options import LayoutDecision, RunOptions
 from hudutools.worker import __main__ as worker
 from hudutools.worker import export
@@ -21,11 +22,11 @@ class FakeReporter:
         self.ctx, self.stages = ctx, stages
 
 
-def migrate(apis: SimpleNamespace, folder: Path, run_id: str = "run-1", **options: Any) -> SimpleNamespace:
+def migrate(apis: SimpleNamespace, folder: Path, cloud: FakeCloud, run_id: str = "run-1", **options: Any) -> SimpleNamespace:
     reporter = FakeReporter()
     job = {"run_id": run_id, "mode": "migrate", "options": RunOptions(backup_confirmed=True, itglue_threads=4, hudu_threads=6, **options).model_dump(mode="json"),
-           "hudu_url": apis.url, "itglue_region": "us", "hudu_key": apis.hudu_key, "itglue_key": apis.itg_key, "open_issues": [], "volume_key": base64.b64encode(b"k" * 32).decode()}
-    status, error = worker.run(reporter, job, folder)  # type: ignore[arg-type]
+           "hudu_url": apis.url, "itglue_region": "us", "hudu_key": apis.hudu_key, "itglue_key": apis.itg_key, "open_issues": [], "data_key": base64.b64encode(b"k" * 32).decode()}
+    status, error = worker.run(reporter, job, folder, cloud)  # type: ignore[arg-type]
     return SimpleNamespace(status=status, error=error, issues=reporter.ctx.issues, stages={s.name: s for s in reporter.stages}, checks=reporter.ctx.checks,
                            meters=[*reporter.ctx.read_pool.meters, *reporter.ctx.write_pool.meters])
 
@@ -33,7 +34,7 @@ def migrate(apis: SimpleNamespace, folder: Path, run_id: str = "run-1", **option
 @pytest.fixture(autouse=True)
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(export, "POLL_SECONDS", 0)
-    monkeypatch.setattr(export, "RESERVE", 0)
+    monkeypatch.setattr(export, "CHUNK", 1000)  # so that files cross the borders of chunks and parts
 
 
 def rows(apis: SimpleNamespace, kind: str) -> list[dict[str, Any]]:
@@ -50,10 +51,10 @@ def fields(asset: dict[str, Any]) -> dict[str, Any]:
     return {f["label"]: f["value"] for f in asset["fields"]}
 
 
-def test_everything(apis: SimpleNamespace, tmp_path: Path) -> None:
+def test_everything(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
     existing = apis.hudu.add("companies", {"name": "example legal & tax"})
     dental_first = apis.hudu.add("companies", {"name": "Unrelated"})
-    r = migrate(apis, tmp_path)
+    r = migrate(apis, tmp_path, cloud)
     failed = {n: (s.status, s.error) for n, s in r.stages.items() if s.status == "failed" or s.error}
     assert not failed, r.issues
     assert not [i for i in r.issues if i["kind"] in ("unexpected error", "refused")], r.issues
@@ -118,34 +119,32 @@ def test_everything(apis: SimpleNamespace, tmp_path: Path) -> None:
     assert sum(m.busy_seconds for m in r.meters) > 0 and sum(1 for m in r.meters if m.hudu_calls) > 3 and sum(m.itglue_calls for m in r.meters) > 50
 
 
-def test_second_run_adds_nothing(apis: SimpleNamespace, tmp_path: Path) -> None:
-    migrate(apis, tmp_path)
+def test_second_run_adds_nothing(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
+    migrate(apis, tmp_path, cloud)
     before = {k: len(v) for k, v in apis.hudu.rows.items()}
-    migrate(apis, tmp_path, run_id="run-2")
+    migrate(apis, tmp_path, cloud, run_id="run-2")
     assert {k: len(v) for k, v in apis.hudu.rows.items()} == before
     # Also without the saved progress: matching finds everything again
-    fresh = tmp_path / "fresh"
-    fresh.mkdir()
-    migrate(apis, fresh, run_id="run-3")
+    migrate(apis, tmp_path, FakeCloud(), run_id="run-3")
     assert {k: len(v) for k, v in apis.hudu.rows.items()} == before
 
 
-def test_never_overwrites_or_archives_what_was_there(apis: SimpleNamespace, tmp_path: Path) -> None:
+def test_never_overwrites_or_archives_what_was_there(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
     company = apis.hudu.add("companies", {"name": "Example Dental"})
     page = apis.hudu.add("articles", {"name": "Existing page", "company_id": company["id"], "content": "<p>Written in Hudu</p>"})
     old = apis.hudu.add("articles", {"name": "Old guide", "company_id": company["id"], "content": "<p>Kept</p>"})
     mine = apis.hudu.add("asset_passwords", {"name": "Admin", "username": "admin", "company_id": company["id"], "password": "Set-In-Hudu"})
-    r = migrate(apis, tmp_path)
+    r = migrate(apis, tmp_path, cloud)
     assert page["content"] == "<p>Written in Hudu</p>" and old["content"] == "<p>Kept</p>" and not old["archived"] and mine["password"] == "Set-In-Hudu"
     assert len([i for i in r.issues if i["kind"] == "existing article kept"]) == 2
 
 
-def test_similar_layout_asks_then_merges(apis: SimpleNamespace, tmp_path: Path) -> None:
+def test_similar_layout_asks_then_merges(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
     layout = apis.hudu.add("asset_layouts", {"name": "Backups", "active": True, "fields": [{"id": 1, "label": "Vendor", "field_type": "Text", "position": 1}, {"id": 2, "label": "Verified", "field_type": "Text", "position": 2}]})
-    r = migrate(apis, tmp_path)
+    r = migrate(apis, tmp_path, cloud)
     assert r.status == "needs_input" and not rows(apis, "companies")
     assert [(c["key"], c["reason"], c["candidate"]) for c in r.checks["layouts"]] == [("flexible:11", "similar name", "Backups")]
-    r = migrate(apis, tmp_path, layout_decisions={"flexible:11": LayoutDecision(action="merge")})
+    r = migrate(apis, tmp_path, cloud, layout_decisions={"flexible:11": LayoutDecision(action="merge")})
     assert r.status == "completed_with_issues"
     labels = [f["label"] for f in layout["fields"]]
     assert labels[:2] == ["Vendor", "Verified"] and "Schedule" in labels and "ITGlue ID" in labels
@@ -153,36 +152,41 @@ def test_similar_layout_asks_then_merges(apis: SimpleNamespace, tmp_path: Path) 
     assert named(apis, "assets", "Server backup")["asset_layout_id"] == layout["id"]
 
 
-def test_archived_company_blocks_the_start(apis: SimpleNamespace, tmp_path: Path) -> None:
+def test_archived_company_blocks_the_start(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
     apis.hudu.add("companies", {"name": "Example MSP", "archived": True})
-    r = migrate(apis, tmp_path)
+    r = migrate(apis, tmp_path, cloud)
     assert r.status == "needs_input"
     check = next(c for c in r.checks["items"] if c["id"] == "companies")
     assert check["status"] == "error" and check["details"] == ["Example MSP"]
 
 
-def test_failed_items_are_repeated_alone(apis: SimpleNamespace, tmp_path: Path) -> None:
+def test_failed_items_are_repeated_alone(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
     del apis.itg.secrets["804"]  # the mock refuses it
-    r = migrate(apis, tmp_path)
+    r = migrate(apis, tmp_path, cloud)
     assert r.status == "completed_with_issues" and [i for i in r.issues if i["item"] == "Not in export"]
-    assert (tmp_path / "export" / "passwords.csv").is_file()  # kept for the repeat, but not readable
-    assert not [f for f in tmp_path.rglob("*") if f.is_file() and any(s in f.read_bytes() for s in (b"Example-Passw0rd", b"Embedded-Passw0rd", b"JBSWY3DPEHPK3PXP"))]
+    assert cloud.names("export") and cloud.names("raw")  # kept for the repeat, but not readable
+    known = (b"Example-Passw0rd", b"Embedded-Passw0rd", b"JBSWY3DPEHPK3PXP", b"Example Dental", b"PK\x03\x04")
+    kept = [*cloud.files.values(), *(f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())]
+    assert not [d for d in kept if any(k in d for k in known[:3])] and not [d for d in cloud.files.values() if any(k in d for k in known)]
+    assert not any(k.decode() in str(cloud.tables["items"]) + str(cloud.tables["connection_state"]) for k in known[:3])
     posts = {k: v for k, v in apis.hudu.calls.items() if k.startswith("POST")}
     apis.itg.secrets["804"] = "Fixed"
-    migrate(apis, tmp_path)
+    asked = dict(apis.itg.calls) if hasattr(apis.itg, "calls") else {}
+    r = migrate(apis, tmp_path, cloud)  # on an empty disk, like a new container
     assert named(apis, "asset_passwords", "Not in export")["password"] == "Fixed"
+    assert not asked or apis.itg.calls.get("exports", 0) == asked.get("exports", 0)
     more = {k: v - posts.get(k, 0) for k, v in apis.hudu.calls.items() if k.startswith("POST") and v != posts.get(k, 0)}
     assert more == {"POST asset_passwords": 1}
 
 
-def test_only_selected_organizations(apis: SimpleNamespace, tmp_path: Path) -> None:
-    migrate(apis, tmp_path, organization_ids=[102])
+def test_only_selected_organizations(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
+    migrate(apis, tmp_path, cloud, organization_ids=[102])
     assert [c["name"] for c in rows(apis, "companies")] == ["Example Legal & Tax"]
     assert {a["company_id"] for a in rows(apis, "assets")} == {rows(apis, "companies")[0]["id"]} and not rows(apis, "articles")
 
 
-def test_split_configurations_and_global_kb(apis: SimpleNamespace, tmp_path: Path) -> None:
-    migrate(apis, tmp_path, split_configurations=True, internal_docs_to_global_kb=True, internal_organization="example msp", website_monitoring=False)
+def test_split_configurations_and_global_kb(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
+    migrate(apis, tmp_path, cloud, split_configurations=True, internal_docs_to_global_kb=True, internal_organization="example msp", website_monitoring=False)
     assert {"Server", "Workstation"} <= {x["name"] for x in rows(apis, "asset_layouts")}
     assert "company_id" not in named(apis, "articles", "Handbook")
     assert all(w["paused"] and w["disable_ssl"] for w in rows(apis, "websites"))
