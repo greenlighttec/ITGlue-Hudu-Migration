@@ -25,7 +25,7 @@ controls:
   - id: two-step
     title: Two-step sign-in for every change
     protects: Stored API keys, migrations, people, API keys, exports of issues
-    how: Restrictive policies require `aal2` for writes; logs and the issues download need it too. Creating or revoking API keys and inviting or removing people need a code entered in the last 15 minutes. A code works once: the API refuses a repeat, which Supabase Auth would accept.
+    how: "Restrictive policies require `aal2` for writes; logs and the issues download need it too. Creating or revoking API keys and inviting or removing people need a code entered in the last 15 minutes. A code works once: the API refuses a repeat, which Supabase Auth would accept."
     layer: Database and API
     test: "rls.sql (aal1 vs aal2), test_api::test_aal1_can_look_but_not_touch, test_api::test_codes_work_once"
     map: {asvs: [V6], api: [API2], csf: [PR.AA-03], cis: ["6.3", "6.5"], soc2: [CC6.1], iso: ["8.5", "5.17"]}

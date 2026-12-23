@@ -4,38 +4,38 @@ Generated from `controls.yaml` by `render.py`. This shows alignment with the fra
 
 ## Tenants are separated in the database
 
-- **Protects:** Every tenant's connections, migrations, issues, costs, people and logs
-- **How:** Row-level security enabled and forced on every table, one policy per command, identity only from the token's `sub`. The API connects without rights and switches to a restricted role per request.
+- **Protects:** Every tenant's connections, migrations, items, issues, costs, people and logs
+- **How:** Row-level security enabled and forced on every table, one policy per command, identity only from the token's `sub`. The API connects without rights and switches to a restricted role per request. In Storage every path begins with the tenant, and a policy ties it to the caller.
 - **Enforced in:** Database
 - **Test:** rls.sql (cross-tenant), test_api::test_tenants_are_separate
 
 ## No default access, no elevated functions
 
 - **Protects:** Data against mistakes in new tables and functions
-- **How:** Nothing granted to PUBLIC, default privileges revoked, no SECURITY DEFINER, pinned search_path, helpers in an unexposed schema, encrypted key columns and password hashes not selectable by users.
+- **How:** Nothing granted to PUBLIC or anon, default privileges revoked, no SECURITY DEFINER, pinned search_path, helpers in an unexposed schema, encrypted key columns not selectable by users. The tables are in a schema the Data API does not expose, and the Data API is off.
 - **Enforced in:** Database
 - **Test:** rls.sql (structure)
 
 ## Two-step sign-in for every change
 
 - **Protects:** Stored API keys, migrations, people, API keys, exports of issues
-- **How:** Restrictive policies require `aal2` for writes; the issues download needs it too. Creating or revoking API keys and inviting or removing people need a code entered in the last 15 minutes. A code works once.
+- **How:** Restrictive policies require `aal2` for writes; logs and the issues download need it too. Creating or revoking API keys and inviting or removing people need a code entered in the last 15 minutes. A code works once: the API refuses a repeat, which Supabase Auth would accept.
 - **Enforced in:** Database and API
 - **Test:** rls.sql (aal1 vs aal2), test_api::test_aal1_can_look_but_not_touch, test_api::test_codes_work_once
 
 ## Short tokens and rotating sessions
 
 - **Protects:** Accounts after a token leaks
-- **How:** ES256 access tokens of 10 minutes kept in memory only. Refresh token in an HttpOnly, SameSite=Strict cookie, valid 7 days, replaced on each use; use of an old one ends the session. Password change, two-step reset and removal from a tenant end sessions.
+- **How:** Supabase Auth signs ES256 access tokens of 10 minutes, kept in memory only; HS256 is refused. Refresh token in an HttpOnly, SameSite=Strict cookie, replaced on each use; an old one ends the session. Password change, two-step reset and removal from a tenant refuse all earlier tokens at once, access tokens included.
 - **Enforced in:** API
-- **Test:** test_api::test_refresh_rotates_and_reuse_ends_the_session, test_api::test_password_change_ends_sessions, test_api::test_reset_mfa
+- **Test:** test_api::test_only_tokens_of_this_supabase, test_api::test_refresh_rotates_and_reuse_ends_the_session, test_api::test_password_change_ends_sessions, test_api::test_reset_mfa
 
 ## Sign-in abuse
 
 - **Protects:** Accounts against guessing
-- **How:** Argon2id hashes, no open registration, Turnstile checked by the server, limits per address and per account, 15 minutes of lock after 10 failures.
+- **How:** Passwords are kept by Supabase Auth. Registration is off there, and an account without an invitation has no access here. Supabase checks Turnstile at sign-in; in production the API tests that and does not start without it. Limits per address and per account. An invitation to an existing account opens only with its own password.
 - **Enforced in:** API
-- **Test:** test_api::test_login_is_limited
+- **Test:** test_api::test_login_is_limited, test_api::test_captcha_must_be_on_in_production, test_api::test_uninvited_accounts_have_no_access, test_api::test_invites
 
 ## API keys never exceed their owner
 
@@ -53,17 +53,17 @@ Generated from `controls.yaml` by `render.py`. This shows alignment with the fra
 
 ## Copy of the IT Glue data during a migration
 
-- **Protects:** Customer documentation on the server's disk
-- **How:** One volume per connection. The password list is encrypted as it is unpacked, with a key that is not on the volume. The copy is deleted when nothing is left to repeat, and in any case when the keys expire. The export in IT Glue is deleted too.
+- **Protects:** Customer documentation in Storage and on the disk of a container
+- **How:** Encrypted by the worker before upload with AES-256-GCM and a key per connection that Storage never has; moved or changed parts are noticed. Private bucket without any policy for people. Links to single files come from the worker API, for an hour, only for the connection of the running migration, and are logged without the link. Data on the container's disk is encrypted with a key that exists in memory only, except a large attachment while it is uploaded. Deleted when nothing is left to repeat, and in any case with the keys. The export in IT Glue is deleted too.
 - **Enforced in:** Worker, launcher
-- **Test:** test_migration::test_failed_items_are_repeated_alone
+- **Test:** test_migration::test_failed_items_are_repeated_alone, test_api::test_what_a_container_keeps, test_units::test_changed_or_moved_parts_are_noticed
 
 ## One locked-down container per migration
 
 - **Protects:** Other tenants and the host
-- **How:** Not root, read-only file system, no capabilities, limits on memory, CPU and processes, own network without the database. Its token is valid for one run and one attempt.
+- **How:** Not root, read-only file system, no capabilities, limits on memory, CPU and processes, no database access and no Supabase key. Its token is valid for one run and one attempt, at an API of its own that the web cannot reach. On Kubernetes a namespace without secrets, and network rules that block private addresses.
 - **Enforced in:** Containers, API, database
-- **Test:** test_api::test_worker_protocol, rls.sql (worker), e2e_resume
+- **Test:** test_api::test_worker_protocol, test_api::test_what_a_container_keeps, test_launcher, rls.sql (worker), e2e_resume, deploy/kubernetes/test/run.sh
 
 ## Addresses the server may call
 
@@ -75,9 +75,9 @@ Generated from `controls.yaml` by `render.py`. This shows alignment with the fra
 ## Input checks
 
 - **Protects:** API and worker
-- **How:** Strict schemas that refuse unknown fields, page size limits, parameterized SQL. Export archives cannot write outside their folder; CSV downloads cannot start formulas.
+- **How:** Strict schemas that refuse unknown fields, page size limits, parameterized SQL. Export archives are never unpacked, and paths outside their folder are refused; CSV downloads cannot start formulas.
 - **Enforced in:** API and worker
-- **Test:** test_api::test_run_rules, test_units::test_export_cannot_write_outside, test_api::test_worker_protocol
+- **Test:** test_api::test_run_rules, test_units::test_export_paths_outside_are_refused, test_api::test_worker_protocol
 
 ## Rate limits
 
@@ -96,16 +96,16 @@ Generated from `controls.yaml` by `render.py`. This shows alignment with the fra
 ## Security log
 
 - **Protects:** Traceability
-- **How:** Sign-ins, failures, two-step events, reuse of old tokens, people, API keys, stored keys, migrations and exports are recorded with person and address. Values of keys and tokens are never logged. Owners can read their tenant's log; nobody can change it.
+- **How:** Sign-ins, failures, two-step events, people, API keys, stored keys, migrations, exports and reading of logs are recorded with person and address. Values of keys and tokens are never logged. Owners can read their tenant's log; nobody can change it. Logs of migrations are encrypted in Storage and deleted after LOG_RETENTION_DAYS.
 - **Enforced in:** API and database
-- **Test:** rls.sql (audit log)
+- **Test:** rls.sql (audit log, storage), test_api::test_what_a_container_keeps
 
 ## Secrets of the installation
 
-- **Protects:** Database, signing key, encryption key
-- **How:** Files mounted per service, only where needed; made by setup.sh, ignored by git. The web page and the workers get none.
+- **Protects:** Supabase secret key, database, signing key, encryption key
+- **How:** Files mounted per service, only where needed; made by setup.sh, ignored by git. The Supabase secret key is only in the worker API, the launcher and operator commands, never in the public API. The web page and the migrations get none.
 - **Enforced in:** Containers
-- **Test:** Reviewed in compose.yaml
+- **Test:** Reviewed in compose.yaml and deploy/kubernetes
 
 ## Dependencies and images
 
@@ -139,12 +139,15 @@ HIPAA and PCI DSS are not mapped. Add them before a tenant whose documentation h
 
 ## Known gaps
 
-- The launcher can create any container through the Docker proxy, because Docker cannot limit that by image. It has no open port and takes no input from people, but whoever controls it controls the host. Use a dedicated Docker host.
-- Between the check of a Hudu address and the call, its DNS record could change. Block private ranges for the `workers` network in the host firewall if tenants are not trusted.
-- Except for the password list, the copy of the IT Glue data on the volume is not encrypted by the application, and the downloaded archive exists for the time it takes to download and unpack. Use an encrypted disk.
-- Traffic between the containers on the Docker networks is not encrypted. Run all services on one host.
+- On Docker, the launcher can create any container through the Docker proxy, because Docker cannot limit that by image. It has no open port and takes no input from people, but whoever controls it controls the host. Use a dedicated Docker host. Kubernetes does not have this gap.
+- On Docker, the DNS record of a Hudu address could change between the check and the call. Block private ranges for the `workers` network in the host firewall if tenants are not trusted. On Kubernetes the network rules do that.
+- On Kubernetes, some network plugins apply the rules a moment after a pod starts; on k3s it took up to one second. The address check of the worker itself applies from the start.
+- Supabase Auth limits attempts by address, and sees the address of this server for everyone. The limits per person's address are those of the API.
+- Supabase accepts the refresh token before the current one, in case an answer was lost, and any used one within its reuse interval. Only older ones end the session.
+- Names of items, issues and links between items are readable in the database. Contents, passwords and logs are not stored there.
+- Traffic between the containers is not encrypted. On Docker, run all services on one host. On Kubernetes, use a network plugin that encrypts between nodes.
 - The content security policy allows inline styles, which the progress bars need.
-- There is no self-service password reset. An owner removes and invites again, or the operator resets two-step sign-in with `hudutools reset-mfa`.
+- There is no self-service password reset. The operator resets the password in Supabase, and two-step sign-in with `hudutools reset-mfa`.
 
 ## Accepted vulnerabilities
 
