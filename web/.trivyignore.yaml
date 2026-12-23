@@ -1,0 +1,6 @@
+# Accepted risks: the only findings of Medium or higher that CI lets through. Each needs a reason and an end date.
+# pip-audit and the image scan both read this file; docs/render.py lists it in the security document.
+vulnerabilities:
+  - id: CVE-2026-137940
+    expired_at: 2027-03-31
+    statement: "Pillow: a division in ImageMath can crash the process. No fixed version exists. The code only opens and converts images and never imports ImageMath. Upgrade path: the first Pillow release that fixes it."

@@ -1,0 +1,70 @@
+name: web
+
+on:
+  push: {paths: ["web/**", ".github/workflows/web.yml"]}
+  pull_request: {paths: ["web/**", ".github/workflows/web.yml"]}
+  schedule: [{cron: "23 5 * * 1"}]
+
+permissions: {contents: read}
+defaults: {run: {working-directory: web}}
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:18-alpine
+        env: {POSTGRES_PASSWORD: test}
+        ports: ["55432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+        working-directory: web/backend
+      - run: uv run ruff check .
+        working-directory: web/backend
+      - run: uv run python ../docs/render.py --check
+        working-directory: web/backend
+      - run: uv run pytest -q -n 4
+        working-directory: web/backend
+        env: {TEST_DB_PORT: "55432"}
+
+  database:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -q -t hudutools-pgtap db/tests
+      - run: db/tests/run.sh
+
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 24}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: ./setup.sh
+      - run: docker compose -f compose.yaml -f compose.demo.yaml build migrate
+      - run: docker compose -f compose.yaml -f compose.demo.yaml build
+      - run: ./demo.sh --no-build
+      - run: npm ci && npx playwright install --with-deps chromium && npm run e2e -- --trace off
+        working-directory: web/frontend
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: screenshots, path: web/docs/images}
+      - run: MOCK_SCALE=50 ./demo.sh --no-build
+      - run: uv run --project backend python backend/tests/e2e_resume.py
+      - if: failure()
+        run: docker compose -f compose.yaml -f compose.demo.yaml logs --tail 200
+
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 24}
+      - run: ./scan.sh packages
+      - run: ./setup.sh
+      - run: docker compose build migrate web db
+      - run: ./scan.sh images

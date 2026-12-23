@@ -1,0 +1,129 @@
+# Security controls. docs/render.py turns this into docs/security.md; CI fails when that file is out of date.
+# Test names: backend/tests (test_api, test_units, test_migration, e2e_resume), db/tests/rls.sql, frontend/e2e.
+frameworks:
+  asvs: OWASP ASVS 5.0 (chapter)
+  api: OWASP API Security Top 10 2023
+  csf: NIST CSF 2.0
+  cis: CIS Controls v8
+  soc2: SOC 2 TSC
+  iso: ISO 27001:2022 Annex A
+controls:
+  - id: tenant-isolation
+    title: Tenants are separated in the database
+    protects: Every tenant's connections, migrations, issues, costs, people and logs
+    how: Row-level security enabled and forced on every table, one policy per command, identity only from the token's `sub`. The API connects without rights and switches to a restricted role per request.
+    layer: Database
+    test: "rls.sql (cross-tenant), test_api::test_tenants_are_separate"
+    map: {asvs: [V8], api: [API1, API3], csf: [PR.AA-05], cis: ["3.3", "6.8"], soc2: [CC6.1, CC6.3], iso: ["5.15", "8.3"]}
+  - id: least-privilege-db
+    title: No default access, no elevated functions
+    protects: Data against mistakes in new tables and functions
+    how: Nothing granted to PUBLIC, default privileges revoked, no SECURITY DEFINER, pinned search_path, helpers in an unexposed schema, encrypted key columns and password hashes not selectable by users.
+    layer: Database
+    test: "rls.sql (structure)"
+    map: {asvs: [V8, V13], api: [API3, API5], csf: [PR.AA-05, PR.PS-01], cis: ["3.3", "4.1"], soc2: [CC6.1, CC6.3], iso: ["8.2", "8.3", "8.9"]}
+  - id: two-step
+    title: Two-step sign-in for every change
+    protects: Stored API keys, migrations, people, API keys, exports of issues
+    how: Restrictive policies require `aal2` for writes; the issues download needs it too. Creating or revoking API keys and inviting or removing people need a code entered in the last 15 minutes. A code works once.
+    layer: Database and API
+    test: "rls.sql (aal1 vs aal2), test_api::test_aal1_can_look_but_not_touch, test_api::test_codes_work_once"
+    map: {asvs: [V6], api: [API2], csf: [PR.AA-03], cis: ["6.3", "6.5"], soc2: [CC6.1], iso: ["8.5", "5.17"]}
+  - id: sessions
+    title: Short tokens and rotating sessions
+    protects: Accounts after a token leaks
+    how: ES256 access tokens of 10 minutes kept in memory only. Refresh token in an HttpOnly, SameSite=Strict cookie, valid 7 days, replaced on each use; use of an old one ends the session. Password change, two-step reset and removal from a tenant end sessions.
+    layer: API
+    test: "test_api::test_refresh_rotates_and_reuse_ends_the_session, test_api::test_password_change_ends_sessions, test_api::test_reset_mfa"
+    map: {asvs: [V7, V9], api: [API2], csf: [PR.AA-03], cis: ["6.2"], soc2: [CC6.1], iso: ["8.5"]}
+  - id: sign-in-protection
+    title: Sign-in abuse
+    protects: Accounts against guessing
+    how: Argon2id hashes, no open registration, Turnstile checked by the server, limits per address and per account, 15 minutes of lock after 10 failures.
+    layer: API
+    test: "test_api::test_login_is_limited"
+    map: {asvs: [V6], api: [API2, API6], csf: [PR.AA-03], cis: ["5.2"], soc2: [CC6.1], iso: ["5.17", "8.5"]}
+  - id: api-keys
+    title: API keys never exceed their owner
+    protects: The API used by other systems
+    how: Opaque, prefixed, stored as a hash, scoped, 365 days at most, revocable, last use shown. Per request the server exchanges the key for the owner's restricted identity.
+    layer: Database and API
+    test: "rls.sql (API key scopes), test_api::test_api_keys"
+    map: {asvs: [V6, V8], api: [API2, API5], csf: [PR.AA-01], cis: ["5.1", "6.8"], soc2: [CC6.1], iso: ["5.17", "8.3"]}
+  - id: customer-keys
+    title: Hudu and IT Glue keys
+    protects: The keys that open all customer documentation
+    how: AES-256-GCM, bound to their connection, never returned by the API, deleted after KEY_RETENTION_DAYS or on request. Only the container of a running migration receives them, over the internal network.
+    layer: API, database, launcher
+    test: "test_api::test_keys_are_sealed, test_api::test_worker_protocol, rls.sql (worker, launcher)"
+    map: {asvs: [V11, V14], api: [API3], csf: [PR.DS-01], cis: ["3.11", "3.4"], soc2: [CC6.1, C1.2], iso: ["8.24", "8.10"]}
+  - id: export-data
+    title: Copy of the IT Glue data during a migration
+    protects: Customer documentation on the server's disk
+    how: One volume per connection. The password list is encrypted as it is unpacked, with a key that is not on the volume. The copy is deleted when nothing is left to repeat, and in any case when the keys expire. The export in IT Glue is deleted too.
+    layer: Worker, launcher
+    test: "test_migration::test_failed_items_are_repeated_alone"
+    map: {asvs: [V11, V14], api: [], csf: [PR.DS-01], cis: ["3.5", "3.11"], soc2: [C1.2], iso: ["8.10", "8.24"]}
+  - id: worker-isolation
+    title: One locked-down container per migration
+    protects: Other tenants and the host
+    how: Not root, read-only file system, no capabilities, limits on memory, CPU and processes, own network without the database. Its token is valid for one run and one attempt.
+    layer: Containers, API, database
+    test: "test_api::test_worker_protocol, rls.sql (worker), e2e_resume"
+    map: {asvs: [V13], api: [API5], csf: [PR.IR-01, PR.PS-01], cis: ["4.1", "12.2"], soc2: [CC6.1, CC6.6], iso: ["8.22", "8.9"]}
+  - id: outbound
+    title: Addresses the server may call
+    protects: The internal network
+    how: Hudu addresses need https and must resolve to public addresses only; checked when saved and again by the worker. Exceptions by host name in PRIVATE_HUDU_HOSTS. Redirects never carry keys to another host.
+    layer: API and worker
+    test: "test_api::test_private_addresses_are_refused"
+    map: {asvs: [V4, V13], api: [API7, API10], csf: [PR.IR-01], cis: ["13.4"], soc2: [CC6.6], iso: ["8.20", "8.26"]}
+  - id: input
+    title: Input checks
+    protects: API and worker
+    how: Strict schemas that refuse unknown fields, page size limits, parameterized SQL. Export archives cannot write outside their folder; CSV downloads cannot start formulas.
+    layer: API and worker
+    test: "test_api::test_run_rules, test_units::test_export_cannot_write_outside, test_api::test_worker_protocol"
+    map: {asvs: [V1, V2, V5], api: [API4, API8], csf: [PR.PS-06], cis: ["16.10"], soc2: [CC7.1, PI1.2], iso: ["8.26", "8.28"]}
+  - id: rate-limits
+    title: Rate limits
+    protects: Availability and accounts
+    how: Per address in the web server (429) and per user, address and account in the API. Threads and parallel migrations are capped per tenant.
+    layer: Web server, API, database
+    test: "test_api::test_login_is_limited, test_api::test_run_rules"
+    map: {asvs: [V2, V4], api: [API4], csf: [PR.IR-04], cis: ["13.10"], soc2: [A1.1], iso: ["8.6"]}
+  - id: browser
+    title: Browser protection
+    protects: Signed-in people
+    how: Strict content security policy, no framing, HSTS, no referrer. CORS only for listed origins, never reflected. The API description needs a sign-in. The page holds no secrets.
+    layer: Web server and API
+    test: "test_api::test_cors, test_api::test_everything_needs_a_token"
+    map: {asvs: [V3], api: [API8, API9], csf: [PR.PS-01], cis: ["16.7"], soc2: [CC6.6], iso: ["8.26"]}
+  - id: logging
+    title: Security log
+    protects: Traceability
+    how: Sign-ins, failures, two-step events, reuse of old tokens, people, API keys, stored keys, migrations and exports are recorded with person and address. Values of keys and tokens are never logged. Owners can read their tenant's log; nobody can change it.
+    layer: API and database
+    test: "rls.sql (audit log)"
+    map: {asvs: [V16], api: [], csf: [PR.PS-04, DE.CM-09], cis: ["8.2", "8.5"], soc2: [CC7.2], iso: ["8.15"]}
+  - id: secrets
+    title: Secrets of the installation
+    protects: Database, signing key, encryption key
+    how: Files mounted per service, only where needed; made by setup.sh, ignored by git. The web page and the workers get none.
+    layer: Containers
+    test: "Reviewed in compose.yaml"
+    map: {asvs: [V13], api: [API8], csf: [PR.AA-01], cis: ["16.1"], soc2: [CC6.1], iso: ["5.17", "8.24"]}
+  - id: supply-chain
+    title: Dependencies and images
+    protects: Everything against known flaws
+    how: Lock files, weekly updates by Dependabot, scans of Python, JavaScript and images on every change and every week. Medium and higher fail unless listed under accepted risks.
+    layer: CI
+    test: "Workflow web.yml, job scan"
+    map: {asvs: [V15], api: [API8], csf: [ID.RA-01, PR.PS-02], cis: ["7.1", "16.4"], soc2: [CC7.1, CC8.1], iso: ["8.8", "8.29"]}
+known_gaps:
+  - "The launcher can create any container through the Docker proxy, because Docker cannot limit that by image. It has no open port and takes no input from people, but whoever controls it controls the host. Use a dedicated Docker host."
+  - "Between the check of a Hudu address and the call, its DNS record could change. Block private ranges for the `workers` network in the host firewall if tenants are not trusted."
+  - "Except for the password list, the copy of the IT Glue data on the volume is not encrypted by the application, and the downloaded archive exists for the time it takes to download and unpack. Use an encrypted disk."
+  - "Traffic between the containers on the Docker networks is not encrypted. Run all services on one host."
+  - "The content security policy allows inline styles, which the progress bars need."
+  - "There is no self-service password reset. An owner removes and invites again, or the operator resets two-step sign-in with `hudutools reset-mfa`."

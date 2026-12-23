@@ -1,0 +1,10 @@
+.env
+secrets/
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.tsbuildinfo
+test-results/
+.pytest_cache/
+.ruff_cache/

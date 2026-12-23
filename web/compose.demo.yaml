@@ -1,0 +1,20 @@
+# Demo and test: the same stack, as a separate project, against stand-ins for IT Glue and Hudu with invented data. Use demo.sh.
+name: hudutools-demo
+
+x-demo: &demo
+  APP_ENV: development
+  PUBLIC_URL: http://127.0.0.1:8090
+  ALLOW_NO_CAPTCHA: "yes"
+  TURNSTILE_SITE_KEY: ""
+  PRIVATE_HUDU_HOSTS: mock
+  ITGLUE_BASE_URL: http://mock:9000/itglue
+
+services:
+  mock:
+    image: hudutools-mock
+    build: {context: ., dockerfile: backend/tests/Dockerfile}
+    environment: {MOCK_EXISTING: "1", MOCK_SCALE: "${MOCK_SCALE:-5}"}
+    networks: [workers]
+  api: {environment: *demo}
+  launcher: {environment: *demo}
+  web: {ports: !override ["127.0.0.1:8090:8080"]}

@@ -1,0 +1,126 @@
+-- pgTAP: structure rules and negative access cases. Runs in one transaction and leaves nothing behind.
+begin;
+create extension if not exists pgtap;
+grant usage on schema public to authenticated, run_worker, auth_service, launcher;
+grant execute on all functions in schema public to authenticated, run_worker, auth_service, launcher;
+select no_plan();
+
+-- ---------- structure ----------
+select is_empty($$ select c.oid::regclass from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname in ('app', 'app_migrations') and c.relkind in ('r', 'p') and not (c.relrowsecurity and c.relforcerowsecurity) $$, 'every table has RLS enabled and forced');
+select is_empty($$ select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname in ('app', 'app_private') and p.prosecdef $$, 'no SECURITY DEFINER');
+select is_empty($$ select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname in ('app', 'app_private') and not coalesce(p.proconfig @> array['search_path=""'], false) $$, 'every function pins search_path');
+select is_empty($$ select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+  where n.nspname in ('app', 'app_private') and a.grantee = 0 $$, 'PUBLIC may not execute any function');
+select is_empty($$ select c.oid::regclass from pg_class c join pg_namespace n on n.oid = c.relnamespace, aclexplode(c.relacl) a
+  where n.nspname in ('app', 'app_migrations') and a.grantee = 0 $$, 'PUBLIC has no grant on any table, view or sequence');
+select is_empty($$ select policyname from pg_policies where schemaname = 'app' and cmd = 'ALL' $$, 'no FOR ALL policies');
+select is_empty($$ select tablename, policyname from pg_policies where schemaname = 'app' and cmd in ('INSERT', 'UPDATE') and with_check is null $$, 'INSERT and UPDATE policies have WITH CHECK');
+select is_empty($$ select tablename, policyname from pg_policies where schemaname = 'app' and 'public' = any(roles) $$, 'every policy names its role');
+select is_empty($$ select c.oid::regclass from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'app' and c.relkind = 'v'
+  and not coalesce(c.reloptions @> array['security_invoker=true'], false) $$, 'views run with the rights of the caller');
+select is_empty($$ select extname from pg_extension where extname not in ('plpgsql', 'pgtap') $$, 'no extra extensions');
+select is_empty($$ select rolname from pg_roles where rolname in ('authenticated', 'run_worker', 'auth_service', 'launcher', 'api_login', 'launcher_login') and (rolsuper or rolbypassrls or rolcreaterole or rolcreatedb) $$, 'service roles have no special powers');
+select ok(not has_column_privilege('authenticated', 'app.connections', c, 'select'), 'users cannot read ' || c) from unnest(array['hudu_key_enc', 'itglue_key_enc']) c;
+select ok(not has_column_privilege('launcher', 'app.connections', c, 'select'), 'the launcher cannot read ' || c) from unnest(array['hudu_key_enc', 'itglue_key_enc']) c;
+select ok(not has_column_privilege('authenticated', 'app.api_keys', 'key_hash', 'select'), 'users cannot read key hashes');
+select ok(not has_table_privilege('authenticated', t, 'select'), 'users cannot read ' || t) from unnest(array['app.users', 'app.sessions', 'app.invites', 'app.rate_buckets']) t;
+select ok(not has_table_privilege('run_worker', t, 'select'), 'workers cannot read ' || t) from unnest(array['app.users', 'app.sessions', 'app.api_keys', 'app.memberships', 'app.audit_log', 'app.tenants']) t;
+select ok(not has_schema_privilege('api_login', 'app', 'usage'), 'the API login has no rights without choosing a role');
+
+-- ---------- data: two tenants ----------
+insert into app.tenants (id, name) values ('a0000000-0000-0000-0000-000000000000', 'A'), ('b0000000-0000-0000-0000-000000000000', 'B');
+insert into app.users (id, email, password_hash) values ('a1000000-0000-0000-0000-000000000000', 'owner-a@example.com', 'x'), ('a2000000-0000-0000-0000-000000000000', 'member-a@example.com', 'x'),
+  ('b1000000-0000-0000-0000-000000000000', 'owner-b@example.com', 'x');
+insert into app.memberships values ('a1000000-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000000', 'owner'), ('a2000000-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000000', 'member'),
+  ('b1000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000', 'owner');
+insert into app.connections (id, tenant_id, created_by, name, hudu_url, itglue_region, hudu_key_enc, itglue_key_enc, keys_expire_at) values
+  ('ac000000-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000000', 'a1000000-0000-0000-0000-000000000000', 'A', 'https://a.example.com', 'us', 'x', 'x', now() + interval '1 day'),
+  ('bc000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000', 'b1000000-0000-0000-0000-000000000000', 'B', 'https://b.example.com', 'us', 'x', 'x', now() + interval '1 day');
+insert into app.runs (id, tenant_id, connection_id, created_by, name, options, status) values
+  ('ad000000-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000000', 'ac000000-0000-0000-0000-000000000000', 'a1000000-0000-0000-0000-000000000000', 'A', '{}', 'running'),
+  ('bd000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000', 'bc000000-0000-0000-0000-000000000000', 'b1000000-0000-0000-0000-000000000000', 'B', '{}', 'running');
+insert into app.run_issues (run_id, tenant_id, dedupe_key, severity, stage, kind, message) values
+  ('ad000000-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000000', '1', 'error', 's', 'k', 'a'), ('bd000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000', '1', 'error', 's', 'k', 'b');
+insert into app.run_threads (run_id, tenant_id, attempt, name, busy_seconds) values ('ad000000-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000000', 1, 't', 3600), ('bd000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000', 1, 't', 3600);
+insert into app.audit_log (tenant_id, action) values ('a0000000-0000-0000-0000-000000000000', 'x'), ('b0000000-0000-0000-0000-000000000000', 'x');
+
+create function pg_temp.act(role name, claims text) returns void language plpgsql as $$ begin
+  perform set_config('request.jwt.claims', claims, true); execute format('set local role %I', role); end $$;
+
+-- ---------- no identity ----------
+select pg_temp.act('authenticated', '');
+select is_empty('select id from app.runs', 'without a token nothing is visible');
+reset role;
+
+-- ---------- cross-tenant ----------
+select pg_temp.act('authenticated', '{"sub":"a1000000-0000-0000-0000-000000000000","aal":"aal2"}');
+select results_eq('select name from app.runs', array['A'], 'owner A sees only runs of A');
+select results_eq('select name from app.connections', array['A'], 'owner A sees only connections of A');
+select results_eq('select message from app.run_issues', array['a'], 'owner A sees only issues of A');
+select results_eq('select count(*)::int from app.run_thread_costs', array[1], 'the cost view does not show tenant B');
+select results_eq('select count(*)::int from app.audit_log', array[1], 'owner A sees only the audit log of A');
+select throws_ok($$ insert into app.connections (id, tenant_id, created_by, name, hudu_url, itglue_region, keys_expire_at) values (gen_random_uuid(), 'b0000000-0000-0000-0000-000000000000', 'a1000000-0000-0000-0000-000000000000', 'x', 'https://x.example.com', 'us', now()) $$,
+  '42501', null, 'owner A cannot add a connection to B');
+select throws_ok($$ insert into app.runs (tenant_id, connection_id, created_by, name, options) values ('a0000000-0000-0000-0000-000000000000', 'bc000000-0000-0000-0000-000000000000', 'a1000000-0000-0000-0000-000000000000', 'x', '{}') $$,
+  '42501', null, 'owner A cannot run a migration on the connection of B');
+select throws_ok($$ insert into app.runs (tenant_id, connection_id, created_by, name, options) values ('a0000000-0000-0000-0000-000000000000', 'ac000000-0000-0000-0000-000000000000', 'b1000000-0000-0000-0000-000000000000', 'x', '{}') $$,
+  '42501', null, 'nobody can act in the name of someone else');
+select is_empty($$ update app.runs set cancel_requested = true where name = 'B' returning id $$, 'owner A cannot stop a run of B');
+select throws_ok('select hudu_key_enc from app.connections', '42501', null, 'stored keys cannot be read');
+select throws_ok('delete from app.runs', '42501', null, 'users cannot delete runs');
+select throws_ok('update app.tenants set thread_hour_rate = 0', '42501', null, 'owners cannot change their own rate');
+reset role;
+
+-- ---------- member vs owner ----------
+select pg_temp.act('authenticated', '{"sub":"a2000000-0000-0000-0000-000000000000","aal":"aal2"}');
+select is_empty('select id from app.audit_log', 'members do not see the audit log');
+select throws_ok($$ insert into app.api_keys (tenant_id, created_by, name, prefix, key_hash, scopes, expires_at) values ('a0000000-0000-0000-0000-000000000000', 'a2000000-0000-0000-0000-000000000000', 'x', 'x', 'x', '{read}', now()) $$,
+  '42501', null, 'members cannot create API keys');
+reset role;
+
+-- ---------- aal1 vs aal2, API key scopes ----------
+select pg_temp.act('authenticated', '{"sub":"a1000000-0000-0000-0000-000000000000","aal":"aal1"}');
+select results_eq('select name from app.runs', array['A'], 'aal1 may read');
+select is_empty($$ update app.runs set cancel_requested = true returning id $$, 'aal1 cannot change a run');
+select throws_ok($$ insert into app.connections (id, tenant_id, created_by, name, hudu_url, itglue_region, keys_expire_at) values (gen_random_uuid(), 'a0000000-0000-0000-0000-000000000000', 'a1000000-0000-0000-0000-000000000000', 'x', 'https://x.example.com', 'us', now()) $$,
+  '42501', null, 'aal1 cannot store keys');
+select throws_ok($$ insert into app.api_keys (tenant_id, created_by, name, prefix, key_hash, scopes, expires_at) values ('a0000000-0000-0000-0000-000000000000', 'a1000000-0000-0000-0000-000000000000', 'x', 'x', 'x', '{read}', now()) $$,
+  '42501', null, 'aal1 cannot create API keys');
+reset role;
+select pg_temp.act('authenticated', '{"sub":"a1000000-0000-0000-0000-000000000000","aal":"aal1","scopes":["read"]}');
+select is_empty($$ update app.runs set cancel_requested = true returning id $$, 'a read-only API key cannot change a run');
+reset role;
+select pg_temp.act('authenticated', '{"sub":"a1000000-0000-0000-0000-000000000000","aal":"aal1","scopes":["runs:write","connections:write"]}');
+select isnt_empty($$ update app.runs set cancel_requested = true returning id $$, 'an API key with runs:write can');
+select is_empty($$ update app.runs set cancel_requested = true where name = 'B' returning id $$, 'but not beyond the tenants of its owner');
+select throws_ok($$ insert into app.api_keys (tenant_id, created_by, name, prefix, key_hash, scopes, expires_at) values ('a0000000-0000-0000-0000-000000000000', 'a1000000-0000-0000-0000-000000000000', 'x', 'x', 'x', '{read}', now()) $$,
+  '42501', null, 'an API key cannot create API keys');
+reset role;
+
+-- ---------- worker ----------
+select pg_temp.act('run_worker', '{"sub":"ad000000-0000-0000-0000-000000000000","run_id":"ad000000-0000-0000-0000-000000000000"}');
+select results_eq('select name from app.runs', array['A'], 'a worker sees its own run only');
+select results_eq('select hudu_url from app.connections', array['https://a.example.com'], 'a worker sees the connection of its run only');
+select throws_ok($$ insert into app.run_issues (run_id, tenant_id, dedupe_key, severity, stage, kind, message) values ('bd000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000', '2', 'info', 's', 'k', 'x') $$,
+  '42501', null, 'a worker cannot write to another run');
+select throws_ok($$ insert into app.run_issues (run_id, tenant_id, dedupe_key, severity, stage, kind, message) values ('ad000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000', '2', 'info', 's', 'k', 'x') $$,
+  '42501', null, 'a worker cannot label its rows with another tenant');
+select throws_ok($$ update app.runs set status = 'queued' $$, '42501', null, 'a worker cannot queue itself again');
+select throws_ok($$ update app.runs set thread_hour_rate = 0 $$, '42501', null, 'a worker cannot change the rate');
+select isnt_empty($$ update app.runs set status = 'succeeded' returning id $$, 'a worker can finish');
+select is_empty('select id from app.connections', 'after that the keys are out of reach');
+reset role;
+
+-- ---------- launcher ----------
+select pg_temp.act('launcher', '');
+select throws_ok($$ update app.connections set hudu_key_enc = null where false or keys_expire_at > now() returning hudu_key_enc $$, '42501', null, 'the launcher cannot read keys while updating');
+select lives_ok($$ update app.connections set hudu_key_enc = null, itglue_key_enc = null where keys_expire_at < now() $$, 'the launcher can clear expired keys');
+select throws_ok('select message from app.run_issues', '42501', null, 'the launcher cannot read issues');
+reset role;
+select results_eq($$ select count(*)::int from app.connections where hudu_key_enc is not null $$, array[2], 'keys that are still valid stay');
+
+select * from finish();
+rollback;

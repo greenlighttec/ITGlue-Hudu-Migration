@@ -1,0 +1,111 @@
+name: hudutools
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  tmpfs: [/tmp]
+
+x-backend: &backend
+  <<: *hardening
+  image: hudutools-backend
+  environment: &env
+    DB_HOST: db
+    PUBLIC_URL: ${PUBLIC_URL}
+    TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+    ALLOW_NO_CAPTCHA: ${ALLOW_NO_CAPTCHA:-}
+    PRIVATE_HUDU_HOSTS: ${PRIVATE_HUDU_HOSTS:-}
+    KEY_RETENTION_DAYS: ${KEY_RETENTION_DAYS:-14}
+    CORS_ORIGINS: ${CORS_ORIGINS:-}
+
+services:
+  db:
+    <<: *hardening
+    image: hudutools-db
+    build: {context: ., dockerfile: db/Dockerfile}
+    tmpfs: [/tmp, "/var/run/postgresql:uid=70,mode=0775"]
+    environment:
+      POSTGRES_DB: hudutools
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_owner_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets: [db_owner_password]
+    volumes: ["db:/var/lib/postgresql"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d hudutools"]
+      interval: 3s
+      retries: 40
+
+  migrate:
+    <<: *backend
+    build: {context: ., dockerfile: backend/Dockerfile}
+    restart: "no"
+    command: ["hudutools", "migrate"]
+    secrets: [db_owner_password, db_api_password, db_launcher_password]
+    networks: [data]
+    depends_on: {db: {condition: service_healthy}}
+
+  api:
+    <<: *backend
+    secrets: [db_api_password, data_key, jwt_private.pem, jwt_public.pem, turnstile_secret]
+    networks: [edge, data, workers]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      start_period: 20s
+      start_interval: 1s
+
+  web:
+    <<: *hardening
+    image: hudutools-web
+    build: {context: ., dockerfile: frontend/Dockerfile}
+    environment: {TRUSTED_PROXY: "${TRUSTED_PROXY:-172.16.0.0/12}"}
+    ports: ["${LISTEN:-127.0.0.1:8080}:8080"]
+    networks: [edge]
+    depends_on: {api: {condition: service_healthy}}
+
+  # Starts one container per migration. No port, no key material except the token signing key.
+  launcher:
+    <<: *backend
+    command: ["hudutools", "launcher"]
+    environment:
+      <<: *env
+      DOCKER_URL: http://docker-proxy:2375
+      WORKER_IMAGE: hudutools-backend
+      WORKER_NETWORK: ${COMPOSE_PROJECT_NAME}_workers
+      WORKER_API_URL: http://api:8000
+      MAX_WORKERS: ${MAX_WORKERS:-8}
+      WORKER_MEMORY_MB: ${WORKER_MEMORY_MB:-2048}
+      WORKER_CPUS: ${WORKER_CPUS:-2}
+    secrets: [db_launcher_password, jwt_private.pem]
+    networks: [data, docker]
+    depends_on: {api: {condition: service_healthy}, docker-proxy: {condition: service_started}}
+
+  # Limits the launcher to containers and volumes; images, exec, networks, secrets and the rest of Docker are refused.
+  docker-proxy:
+    <<: *hardening
+    tmpfs: [/tmp, /run]
+    image: tecnativa/docker-socket-proxy@sha256:2cfd6b651b35e7721f16a1c7920e2892ba1d24f534c66395881e3777b6335774
+    environment: {DISABLE_IPV6: 1, CONTAINERS: 1, VOLUMES: 1, POST: 1, ALLOW_START: 1, EVENTS: 0, PING: 0, VERSION: 0}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: [docker]
+
+networks:
+  edge:
+  data: {internal: true}
+  docker: {internal: true}
+  workers:
+
+volumes:
+  db:
+
+secrets:
+  db_owner_password: {file: secrets/db_owner_password}
+  db_api_password: {file: secrets/db_api_password}
+  db_launcher_password: {file: secrets/db_launcher_password}
+  data_key: {file: secrets/data_key}
+  jwt_private.pem: {file: secrets/jwt_private.pem}
+  jwt_public.pem: {file: secrets/jwt_public.pem}
+  turnstile_secret: {file: secrets/turnstile_secret}
