@@ -243,6 +243,24 @@ def test_api_keys(client: TestClient, person: Any) -> None:
     assert client.get("/api/v1/runs", headers=read_head).status_code == 401
 
 
+def test_api_keys_stay_in_their_tenant(client: TestClient, person: Any) -> None:
+    from hudutools import cli
+    p, other = person(), person()
+    theirs = new_run(client, other).json()
+    os.environ["OWNER_PASSWORD"] = PASSWORD
+    cli.create_owner(other.tenant_name, p.email)  # the owner of the key now belongs to both
+    assert client.get(f"/api/v1/runs/{theirs['id']}", headers=p.head).status_code == 200
+    key = client.post("/api/v1/api-keys", headers=p.head, json={"tenant_id": p.tenant, "name": "k", "scopes": ["read", "runs:write", "connections:write"]}).json()["key"]
+    head = {"Authorization": f"Bearer {key}"}
+    assert [t["id"] for t in client.get("/api/v1/tenants", headers=head).json()["items"]] == [p.tenant]
+    assert [t["id"] for t in client.get("/api/v1/auth/me", headers=head).json()["tenants"]] == [p.tenant]
+    assert client.get("/api/v1/runs", headers=head).json()["total"] == 0 and client.get(f"/api/v1/runs/{theirs['id']}", headers=head).status_code == 404
+    assert client.post(f"/api/v1/runs/{theirs['id']}/cancel", headers=head).status_code == 404
+    assert connection(client, other, head=head).status_code == 403 and connection(client, p, head=head).status_code == 201
+    assert client.get(f"/api/v1/auth/tenants/{other.tenant}/members", headers=head).status_code == 404
+    assert client.get(f"/api/v1/auth/tenants/{p.tenant}/members", headers=head).status_code == 200
+
+
 def test_refresh_rotates_and_reuse_ends_the_session(client: TestClient, person: Any) -> None:
     person(mfa=False)
     first = client.cookies["hdt_refresh"]

@@ -188,7 +188,7 @@ Settings, Connections, a connection, *Clients and items*: what became what, with
 |---|---|---|
 | Connections | See, replace or delete stored keys | `GET /connections`, `PUT` and `DELETE /connections/{id}/keys` |
 | People (owners) | Invite and remove, last sign-in. Links work once, for 30 minutes, and are ready a few seconds after you make them. | `/auth/invites`, `/auth/tenants/{id}/members` |
-| API keys (owners) | Keys for other systems, with scopes and an end date | `/api-keys` |
+| API keys (owners) | Keys for other systems, with scopes and an end date. A key works only in the tenant it was made for | `/api-keys` |
 | Audit log (owners) | Who did what | `GET /audit` |
 | Password | Change it. Signs you out everywhere. | `POST /auth/password` |
 

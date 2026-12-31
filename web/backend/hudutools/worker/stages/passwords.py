@@ -7,7 +7,8 @@ from typing import Any
 from ..engine import Context, ItemProblem, Stage
 from ..export import open_export
 from ..hudu import path_of
-from ..text import clean, norm, otp_secret
+from ..store import Item
+from ..text import clean, kind_of, norm, otp_secret
 from .entities import company_id, company_name, itglue_url
 
 PLACEHOLDER = "WAS-BLANK-REPLACE-WITH-REAL-PASSWORD"
@@ -26,6 +27,17 @@ def password_value(ctx: Context, itg_id: str) -> tuple[str, str]:
         return row["password"], row.get("otp_secret", "")
     a = ctx.itglue.get(f"/passwords/{itg_id}", show_password="true")["data"]["attributes"]
     return a.get("password") or "", (row or {}).get("otp_secret") or a.get("otp-secret") or ""
+
+
+ASSETS = ("flexible_assets", "configurations", "contacts", "locations")
+
+
+def owner_asset(ctx: Context, kind: str | None, itg_id: Any, company: int) -> Item | None:
+    """The asset a password belongs to. IT Glue ids are only looked up among items of the kind it names, and only in the password's own
+    company. When it names no kind we know, a single match counts and several do not: a wrong owner is worse than none."""
+    kinds = ASSETS if kind is None else (kind,) if kind in ASSETS else ()
+    found = [i for k in kinds if (i := ctx.store.item(k, itg_id)) and i.company_id == company]
+    return found[0] if len(found) == 1 else None
 
 
 def passwords(ctx: Context, stage: Stage) -> None:
@@ -61,18 +73,17 @@ def passwords(ctx: Context, stage: Stage) -> None:
         if secret:
             values["otp_secret"] = secret
         parent = a.get("resource-id")
-        parent_kind = {"domains": "domains", "documents": "documents"}.get(str(a.get("resource-type")).lower(), "")
-        owner = None
-        if parent and not parent_kind:
-            owner = next((i for k in ("flexible_assets", "configurations", "contacts", "locations") if (i := ctx.store.item(k, parent))), None)
-            if owner:
-                values |= {"passwordable_type": "Asset", "passwordable_id": owner.hudu_id}
+        kind = kind_of(a.get("resource-type"))
+        related = kind if kind in ("domains", "documents") else None  # Hudu cannot attach a password to these; they become related items
+        owner = owner_asset(ctx, kind, parent, company) if parent and not related else None
+        if owner:
+            values |= {"passwordable_type": "Asset", "passwordable_id": owner.hudu_id}
         new = ctx.hudu.create("asset_passwords", "asset_password", {k: v for k, v in values.items() if v not in (None, "")})
         ctx.store.put("passwords", row["id"], "AssetPassword", new["id"], values["name"], company_id=company, url=path_of(new.get("url")))
-        if parent and parent_kind:
-            ctx.store.link("AssetPassword", new["id"], parent_kind, [parent])
-        if parent and not parent_kind and not owner:
-            ctx.issue(stage.name, "owner missing", "The item this password belongs to was not migrated; the password was added to the company", key=f"owner-{row['id']}", item=a["name"],
+        if parent and related:
+            ctx.store.link("AssetPassword", new["id"], related, [parent])
+        if parent and not related and not owner:
+            ctx.issue(stage.name, "owner missing", "The item this password belongs to was not migrated or is not clear; the password was added to the company", key=f"owner-{row['id']}", item=a["name"],
                       company=company_name(row), severity="warning", itglue_url=itglue_url(row), action="Attach the password to the right asset in Hudu")
         if otp and not secret:
             ctx.issue(stage.name, "OTP not migrated", "The one-time code secret is not in a format Hudu accepts", key=f"otp-{row['id']}", item=a["name"], company=company_name(row), severity="warning",

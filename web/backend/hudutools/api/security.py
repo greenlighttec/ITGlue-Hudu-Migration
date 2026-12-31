@@ -70,13 +70,13 @@ def _from_api_key(key: str) -> dict[str, Any]:
         row = conn.execute(
             """update app.api_keys k set last_used_at = now() where key_hash = %s and revoked_at is null and expires_at > now()
                and exists (select 1 from app.memberships m where m.user_id = k.created_by and m.tenant_id = k.tenant_id and m.role = 'owner')
-               returning id, created_by, scopes""",
+               returning id, tenant_id, created_by, scopes""",
             (crypto.digest(key),),
         ).fetchone()
     if not row:
         raise HTTPException(401, "API key is unknown, expired or revoked")
-    # Exchanged per request for a short-lived token of the owner, limited to the key's scopes; never aal2.
-    token = crypto.sign("user", {"sub": str(row["created_by"]), "role": "authenticated", "aal": "aal1", "scopes": row["scopes"], "api_key_id": str(row["id"])}, 60)
+    # Exchanged per request for a short-lived token of the owner, limited to the key's tenant and scopes; never aal2.
+    token = crypto.sign("user", {"sub": str(row["created_by"]), "role": "authenticated", "aal": "aal1", "scopes": row["scopes"], "api_key_id": str(row["id"]), "tenant_id": str(row["tenant_id"])}, 60)
     return crypto.verify(token, "user")
 
 
@@ -128,6 +128,8 @@ def require_step_up(caller: Caller) -> None:
 
 
 def owner_tenant(conn: Connection, caller: Caller, tenant_id: Any) -> None:
+    if "api_key_id" in caller.claims and caller.claims.get("tenant_id") != str(tenant_id).lower():  # callers of this use a role that RLS does not limit to the key's tenant
+        raise HTTPException(404, "Tenant not found")
     row = conn.execute("select role from app.memberships where user_id = %s and tenant_id = %s", (caller.user_id, tenant_id)).fetchone()
     if not row:
         raise HTTPException(404, "Tenant not found")

@@ -40,9 +40,9 @@ Generated from `controls.yaml` by `render.py`. This shows alignment with the fra
 ## API keys never exceed their owner
 
 - **Protects:** The API used by other systems
-- **How:** Opaque, prefixed, stored as a hash, scoped, 365 days at most, revocable, last use shown. Per request the server exchanges the key for the owner's restricted identity.
+- **How:** Opaque, prefixed, stored as a hash, scoped, 365 days at most, revocable, last use shown. Per request the server exchanges the key for the owner's restricted identity, limited to the tenant the key was made for.
 - **Enforced in:** Database and API
-- **Test:** rls.sql (API key scopes), test_api::test_api_keys
+- **Test:** rls.sql (API key scopes and tenant), test_api::test_api_keys, test_api::test_api_keys_stay_in_their_tenant
 
 ## Hudu and IT Glue keys
 

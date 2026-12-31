@@ -119,6 +119,23 @@ select throws_ok($$ insert into app.api_keys (tenant_id, created_by, name, prefi
   '42501', null, 'an API key cannot create API keys');
 reset role;
 
+-- ---------- an API key stays in its tenant although its owner belongs to two ----------
+insert into app.memberships values ('a1000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000', 'owner');
+select pg_temp.act('authenticated', '{"sub":"a1000000-0000-0000-0000-000000000000","aal":"aal2"}');
+select results_eq('select name from app.runs order by name', array['A', 'B'], 'a person sees every tenant they belong to');
+reset role;
+select pg_temp.act('authenticated', '{"sub":"a1000000-0000-0000-0000-000000000000","aal":"aal1","scopes":["read","runs:write","connections:write"],"api_key_id":"1","tenant_id":"a0000000-0000-0000-0000-000000000000"}');
+select results_eq('select name from ' || t, array['A'], 'a key of A sees only A in ' || t) from unnest(array['app.tenants', 'app.runs', 'app.connections']) t;
+select results_eq('select count(*)::int from ' || t, array[1], 'a key of A sees only A in ' || t) from unnest(array['app.memberships', 'app.run_issues', 'app.run_threads', 'app.run_logs', 'app.items', 'app.audit_log']) t;
+select is_empty($$ update app.runs set cancel_requested = true where name = 'B' returning id $$, 'a key of A cannot change a run of B');
+select throws_ok($$ insert into app.connections (id, tenant_id, created_by, name, hudu_url, itglue_region, keys_expire_at) values (gen_random_uuid(), 'b0000000-0000-0000-0000-000000000000', 'a1000000-0000-0000-0000-000000000000', 'x', 'https://x.example.com', 'us', now()) $$,
+  '42501', null, 'a key of A cannot add a connection to B');
+reset role;
+select pg_temp.act('authenticated', '{"sub":"a1000000-0000-0000-0000-000000000000","aal":"aal1","scopes":["read"],"api_key_id":"1"}');
+select is_empty('select id from app.runs', 'a key without a tenant sees nothing');
+reset role;
+delete from app.memberships where user_id = 'a1000000-0000-0000-0000-000000000000' and tenant_id = 'b0000000-0000-0000-0000-000000000000';
+
 -- ---------- worker ----------
 select pg_temp.act('run_worker', '{"sub":"ad000000-0000-0000-0000-000000000000","run_id":"ad000000-0000-0000-0000-000000000000"}');
 select results_eq('select name from app.runs', array['A'], 'a worker sees its own run only');

@@ -46,9 +46,9 @@ controls:
   - id: api-keys
     title: API keys never exceed their owner
     protects: The API used by other systems
-    how: Opaque, prefixed, stored as a hash, scoped, 365 days at most, revocable, last use shown. Per request the server exchanges the key for the owner's restricted identity.
+    how: Opaque, prefixed, stored as a hash, scoped, 365 days at most, revocable, last use shown. Per request the server exchanges the key for the owner's restricted identity, limited to the tenant the key was made for.
     layer: Database and API
-    test: "rls.sql (API key scopes), test_api::test_api_keys"
+    test: "rls.sql (API key scopes and tenant), test_api::test_api_keys, test_api::test_api_keys_stay_in_their_tenant"
     map: {asvs: [V6, V8], api: [API2, API5], csf: [PR.AA-01], cis: ["5.1", "6.8"], soc2: [CC6.1], iso: ["5.17", "8.3"]}
   - id: customer-keys
     title: Hudu and IT Glue keys

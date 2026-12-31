@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -190,3 +191,25 @@ def test_split_configurations_and_global_kb(apis: SimpleNamespace, tmp_path: Pat
     assert {"Server", "Workstation"} <= {x["name"] for x in rows(apis, "asset_layouts")}
     assert "company_id" not in named(apis, "articles", "Handbook")
     assert all(w["paused"] and w["disable_ssl"] for w in rows(apis, "websites"))
+
+
+@pytest.mark.parametrize(("resource_type", "owner"), [("Configuration", "EX-SRV02"), ("configurations", "EX-SRV02"), ("Flexible Asset", "Example Suite"), ("Something new", None), (None, None)])
+def test_password_goes_to_the_right_kind_of_item(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud, resource_type: str | None, owner: str | None) -> None:
+    """A configuration and a flexible asset share the id 602."""
+    server = copy.deepcopy(next(c for c in apis.itg.rows["configurations"] if str(c["id"]) == "401"))
+    server["id"], server["attributes"]["name"] = "602", "EX-SRV02"
+    apis.itg.rows["configurations"].append(server)
+    password = next(x for x in apis.itg.rows["passwords"] if str(x["id"]) == "801")
+    password["attributes"] |= {"resource-id": 602, "resource-type": resource_type}
+    r = migrate(apis, tmp_path, cloud)
+    attached = named(apis, "asset_passwords", "Admin").get("passwordable_id")
+    assert attached == (named(apis, "assets", owner)["id"] if owner else None)
+    assert bool([i for i in r.issues if i["kind"] == "owner missing" and i["item"] == "Admin"]) == (owner is None)
+
+
+def test_password_is_not_attached_in_another_company(apis: SimpleNamespace, tmp_path: Path, cloud: FakeCloud) -> None:
+    password = next(x for x in apis.itg.rows["passwords"] if str(x["id"]) == "804")  # of organization 102; configuration 401 is of 101
+    password["attributes"] |= {"resource-id": 401, "resource-type": "Configuration"}
+    r = migrate(apis, tmp_path, cloud)
+    assert not named(apis, "asset_passwords", "Not in export").get("passwordable_id")
+    assert [i for i in r.issues if i["kind"] == "owner missing" and i["item"] == "Not in export"]
